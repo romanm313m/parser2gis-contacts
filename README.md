@@ -409,7 +409,28 @@ docker compose run --rm cli parse -c "Москва" -q "кофейня" -f json
 `gunicorn --config gunicorn.conf.py wsgi:app`, health-check на `/health`.
 
 ```bash
-railway up
+railway login          # один раз: вход в браузере
+railway up -y          # загрузка кода и деплой
+railway domain         # публичный домен вида *.up.railway.app
+```
+
+**Публичный адрес развёрнутого приложения:**
+
+```
+https://parser2gis-contacts-production.up.railway.app
+```
+
+Ссылка работает с любого устройства и из интернета, локальный компьютер не
+нужен. Интерфейс на русском: город, запрос, рубрика, формат (JSON / CSV /
+XLSX), транспорт (`browser` — через настоящий Chrome, `http` — быстрее),
+кнопка «Запустить сбор», таблица результата и ссылки на скачивание.
+
+Проверка живой выгрузки изнутри контейнера (скрипт поднимает gunicorn,
+делает сбор и качает все три формата, отчёт печатается в логах сервиса):
+
+```bash
+railway service redeploy --service parser2gis-contacts --yes
+railway logs --service parser2gis-contacts
 ```
 
 ### Render
@@ -423,10 +444,23 @@ railway up
 
 ```bash
 fly launch --no-deploy --copy-config
-fly volumes create contacts_data
 fly secrets set SECRET_KEY=$(python -c "import uuid; print(uuid.uuid4())")
 fly deploy
 ```
+
+### Важные детали облачного развёртывания
+
+Эти пункты уже учтены в `Dockerfile`, `gunicorn.conf.py` и конфигах
+платформ — описаны здесь, чтобы при правках их не потерять.
+
+| Что | Почему важно |
+|---|---|
+| `--disable-dev-shm-usage` | В контейнерах `/dev/shm` ограничен 64 МБ, и Chrome без этого флага падает с «Session ended unexpectedly». Флаг добавляет обёртка `/usr/local/bin/chromium-container` |
+| `CHROME_BINARY_PATH=/usr/local/bin/chromium-container` | Путь именно к обёртке, а не к `/usr/bin/chromium` |
+| `WEB_CONCURRENCY=1` | Состояние задач живёт в памяти процесса. Со вторым воркером задача, созданная на одном процессе, не видна на другом — опрос статуса отдавал бы 404 |
+| Порт из `PORT` | Railway, Render и Fly.io подставляют свой `PORT`. Порт нельзя задавать константой в конфиге платформы — прокси ходит по другому адресу |
+| `CHROME_MEMORY_LIMIT_MB=384` | Без явного предела Chrome в контейнере с 512 МБ–1 ГБ памяти выходит за лимит и его убивает OOM-killer |
+| Копирование `wsgi.py` и `gunicorn.conf.py` в образ | Без них контейнер стартует с ошибкой: `gunicorn: cannot open config file` |
 
 ### VPS (systemd)
 
@@ -463,7 +497,8 @@ sudo nginx -t && sudo systemctl reload nginx
 | `HEADLESS` | `true` | Браузер без окна |
 | `DISABLE_IMAGES` | `true` | Не грузить картинки |
 | `RANDOM_USER_AGENT` | `true` | Рандомизация User-Agent |
-| `CHROME_BINARY_PATH` | — | Путь к Chrome (в Docker: `/usr/bin/chromium`) |
+| `CHROME_BINARY_PATH` | — | Путь к Chrome (в Docker: `/usr/local/bin/chromium-container`) |
+| `CHROME_MEMORY_LIMIT_MB` | `0` | Предел памяти V8 в Chrome, МБ (0 — по умолчанию) |
 | `REQUEST_DELAY` | `0.7` | Пауза между запросами, с |
 | `RETRIES` | `3` | Попыток при сбое |
 | `RETRY_DELAY` | `2.0` | Базовая задержка между повторами, с |
