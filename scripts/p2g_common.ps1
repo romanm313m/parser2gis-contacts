@@ -320,6 +320,40 @@ function Wait-ForTunnelUrl {
     return $null
 }
 
+# Возвращает текущий публичный адрес туннеля по его журналу.
+#
+# Бесплатные провайдеры (localhost.run) периодически ротируют домен
+# прямо во время работы SSH-сессии: старый адрес начинает отдавать
+# 502 «no tunnel», а новый появляется в том же журнале. Поэтому
+# берётся ПОСЛЕДНЕЕ вхождение — текущий адрес, а не первый.
+#
+# Если журнал недоступен или адрес в нём не найден, возвращается пустая
+# строка: вызывающий код тогда поступает как раньше.
+function Get-TunnelUrlFromLog {
+    param([hashtable]$Provider)
+
+    if (-not $Provider -or -not $Provider.UrlPattern) { return '' }
+
+    $logPath = Get-LogFilePath ("ssh-" + $Provider.Name)
+    $text = Get-Content $logPath -Raw -ErrorAction SilentlyContinue
+    if (-not $text) { return '' }
+
+    $found = [regex]::Matches($text, $Provider.UrlPattern)
+    if ($found.Count -eq 0) { return '' }
+    return $found[$found.Count - 1].Groups[1].Value
+}
+
+# Возвращает описание провайдера туннеля по имени.
+function Get-TunnelProviderByName {
+    param([string]$Name)
+
+    if (-not $Name) { return $null }
+    foreach ($provider in (Get-TunnelProviders)) {
+        if ($provider.Name -eq $Name) { return $provider }
+    }
+    return $null
+}
+
 # Проверяет, что по адресу отвечает /health.
 function Test-HealthUrl {
     param([string]$Url, [int]$TimeoutSeconds = 20)
@@ -369,6 +403,10 @@ function Get-TunnelProviders {
                 '-o', 'ServerAliveCountMax=3',
                 '-R', '80:127.0.0.1:8000', 'nokey@localhost.run')
         Pattern = 'https://[a-zA-Z0-9\-]+\.app\.lhr\.life'
+        #: Адрес из строки, которой провайдер объявляет туннель.
+        #: Отдельный шаблон нужен, потому что в журнале встречаются и другие
+        #: адреса (например, подсказка про аккаунт у serveo).
+        UrlPattern = 'tunneled with tls termination, (https://[a-zA-Z0-9\-]+\.app\.lhr\.life)'
     }
     $serveo = @{
         Name = 'serveo'
@@ -377,6 +415,7 @@ function Get-TunnelProviders {
                 '-o', 'ServerAliveCountMax=3',
                 '-R', '80:127.0.0.1:8000', 'serveo.net')
         Pattern = 'https://[a-zA-Z0-9\-]+\.serveousercontent\.com|https://[a-zA-Z0-9\-]+\.serveo\.net'
+        UrlPattern = 'Forwarding HTTP traffic from (https://[a-zA-Z0-9\-]+\.serveousercontent\.com|https://[a-zA-Z0-9\-]+\.serveo\.net)'
     }
     # Tailscale Funnel — единственный провайдер с ПОСТОЯННЫМ адресом.
     # Требует разовой регистрации (tailscale up) — см. scripts\setup_tailscale.ps1.
@@ -497,9 +536,14 @@ function Start-SshTunnel {
     while ((Get-Date) -lt $deadline) {
         $text = Get-Content -Path $outLog -Raw -ErrorAction SilentlyContinue
         if ($text) {
-            $match = [regex]::Match($text, $Provider.Pattern)
-            if ($match.Success) {
+            # Берём ПОСЛЕДНЕЕ вхождение: провайдер мог ротировать домен
+            # уже во время ожидания, и первый адрес в журнале устарел.
+            $url = Get-TunnelUrlFromLog -Provider $Provider
+            if (-not $url) {
+                $match = [regex]::Match($text, $Provider.Pattern)
                 $url = $match.Value
+            }
+            if ($url) {
                 if (Wait-ForTunnelReady -Url $url -TimeoutSeconds 25) {
                     # Провайдера запоминаем только после успеха — иначе
                     # следующий запуск начал бы с заведомо нерабочего.
@@ -585,6 +629,19 @@ function Start-TunnelWatchdog {
         $providerFile = Get-TunnelProviderFile
         $lastProvider = ''
         if (Test-Path $providerFile) { $lastProvider = (Get-Content $providerFile -Raw).Trim() }
+
+        # Провайдер может ротировать домен прямо во время работы SSH-сессии:
+        # старый адрес начинает отдавать 502 «no tunnel», а новый уже есть
+        # в журнале туннеля. Подхватываем его, иначе записанный адрес
+        # устаревает и сотрудникам раздаётся нерабочий.
+        if ($lastProvider -and $lastProvider -ne 'tailscale') {
+            $freshUrl = Get-TunnelUrlFromLog -Provider (Get-TunnelProviderByName -Name $lastProvider)
+            if ($freshUrl -and $freshUrl -ne $url) {
+                Write-Ok "Туннель сменил адрес: $url -> $freshUrl"
+                $url = $freshUrl
+                Set-Content -Path $urlFile -Value $freshUrl -Encoding ascii
+            }
+        }
 
         $healthy = $false
         if ($url) {
