@@ -1,0 +1,46 @@
+# Конфигурация Fly.io
+#
+#   fly launch --no-deploy --copy-config
+#   fly secrets set SECRET_KEY=<ваш_ключ>
+#   fly deploy
+
+app = "parser2gis-contacts"
+primary_region = "fra"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  TRANSPORT = "browser"
+  HEADLESS = "true"
+  CHROME_BINARY_PATH = "/usr/local/bin/chromium-container"
+  CHROME_MEMORY_LIMIT_MB = "384"
+  OUTPUT_DIR = "/app/data"
+  LOG_LEVEL = "INFO"
+  WEB_CONCURRENCY = "1"
+
+[http_service]
+  internal_port = 8000
+  force_https = true
+  auto_stop_machines = "suspend"
+  auto_start_machines = true
+  min_machines_running = 0
+  processes = ["app"]
+
+  [http_service.concurrency]
+    type = "requests"
+    soft_limit = 20
+    hard_limit = 40
+
+[[vm]]
+  memory = "1gb"
+  cpu_kind = "shared"
+  cpus = 1
+
+# Постоянный том не подключается: файлы выгрузки создаются заново при
+# каждом скачивании из записей задачи, которые хранятся в памяти процесса.
+# Если файлы нужно сохранять между перезапусками — раскомментируйте том
+# и создайте его командой `fly volumes create contacts_data`.
+# [[mounts]]
+# source = "contacts_data"
+# destination = "/app/data"

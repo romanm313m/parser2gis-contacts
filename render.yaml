@@ -1,0 +1,27 @@
+services:
+  - type: web
+    name: parser2gis-contacts
+    runtime: docker
+    plan: starter
+    healthCheckPath: /health
+    healthCheckTimeout: 60
+    autoDeploy: true
+    envVars:
+      - key: TRANSPORT
+        value: browser
+      - key: HEADLESS
+        value: "true"
+      - key: CHROME_BINARY_PATH
+        value: /usr/local/bin/chromium-container
+      - key: CHROME_MEMORY_LIMIT_MB
+        value: "384"
+      - key: OUTPUT_DIR
+        value: /app/data
+      - key: LOG_LEVEL
+        value: INFO
+      # Значение SECRET_KEY задайте в панели Render.
+      - key: SECRET_KEY
+        generateValue: true
+      # Один процесс: состояние задач хранится в памяти процесса.
+      - key: WEB_CONCURRENCY
+        value: "1"

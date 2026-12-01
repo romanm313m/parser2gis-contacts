@@ -1,0 +1,43 @@
+# Кэш Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+
+# Локальные настройки и секреты
+.env
+
+# Виртуальное окружение
+.venv/
+venv/
+env/
+
+# Результаты работы
+data/
+_out_*/
+*.json
+*.csv
+*.xlsx
+!tests/fixtures/*.json
+# Конфиги деплоя должны попасть в репозиторий и в загрузку на хостинг.
+!railway.json
+
+# Логи
+*.log
+logs/
+
+# Служебное
+.pytest_cache/
+.coverage
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Материалы анализа исходников Parser2GIS
+_upstream/

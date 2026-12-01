@@ -1,0 +1,42 @@
+{
+  "name": "Пекарня без сайта",
+  "name_ex": {
+    "extension": "пекарня",
+    "primary": "Пекарня без сайта",
+    "short_name": "Пекарня без сайта"
+  },
+  "id": "70000001048054367_def456",
+  "type": "branch",
+  "address_name": "ул. Тверская, д. 10",
+  "adm_div": [
+    {"id": "1", "name": "Россия", "type": "country"},
+    {"id": "4504222397630173", "name": "Москва", "type": "city"}
+  ],
+  "contact_groups": [
+    {
+      "contacts": [
+        {
+          "type": "phone",
+          "url": null,
+          "value": "+74951234567",
+          "text": "+7 (495) 123-45-67"
+        },
+        {
+          "type": "phone",
+          "url": null,
+          "value": "+74951234568",
+          "text": "+7 (495) 123-45-68"
+        },
+        {
+          "type": "website",
+          "url": "https://vk.com/example_bakery",
+          "text": "example_bakery"
+        }
+      ]
+    }
+  ],
+  "rubrics": [{"name": "Пекарни"}],
+  "schedule": {},
+  "point": {"lat": 55.755000, "lon": 37.610000},
+  "org": {"id": "7000000108718", "name": "Пекарня без сайта", "branch_count": 1}
+}

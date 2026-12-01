@@ -1,0 +1,31 @@
+[Unit]
+Description=Parser2GIS Contacts — сбор базы контактов предприятий из 2GIS
+Documentation=https://github.com/example/parser2gis-contacts
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=parser2gis
+Group=parser2gis
+WorkingDirectory=/opt/parser2gis-contacts
+EnvironmentFile=-/opt/parser2gis-contacts/.env
+Environment="PYTHONUNBUFFERED=1"
+Environment="PYTHONIOENCODING=utf-8"
+Environment="TRANSPORT=browser"
+Environment="HEADLESS=true"
+Environment="OUTPUT_DIR=/opt/parser2gis-contacts/data"
+Environment="PORT=8000"
+ExecStart=/opt/parser2gis-contacts/.venv/bin/gunicorn --config gunicorn.conf.py wsgi:app
+Restart=always
+RestartSec=10
+TimeoutStopSec=30
+KillSignal=SIGTERM
+
+# Браузеру Chrome нужен доступ к /tmp и к домашнему каталогу пользователя.
+PrivateTmp=true
+ProtectSystem=full
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

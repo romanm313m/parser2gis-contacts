@@ -1,0 +1,47 @@
+{
+  "name": "Бар без сайта",
+  "name_ex": {
+    "extension": "бар",
+    "primary": "Бар без сайта",
+    "short_name": "Бар без сайта"
+  },
+  "id": "70000001099001122_zzz999",
+  "type": "branch",
+  "address_name": "ул. Покровка, д. 17",
+  "adm_div": [
+    {"id": "1", "name": "Россия", "type": "country"},
+    {"id": "4504222397630173", "name": "Москва", "type": "city"}
+  ],
+  "contact_groups": [
+    {
+      "contacts": [
+        {
+          "type": "phone",
+          "url": null,
+          "value": "+74951234567",
+          "text": "+7 (495) 123-45-67"
+        },
+        {
+          "type": "telegram",
+          "url": "https://t.me/bar_bez_sayta",
+          "value": "https://t.me/bar_bez_sayta"
+        },
+        {
+          "type": "max",
+          "url": "https://web.max.ru/join/AbCdEfGhIjKlMnOpQrStUvWxYz0123456789",
+          "value": "https://web.max.ru/join/AbCdEfGhIjKlMnOpQrStUvWxYz0123456789"
+        },
+        {
+          "type": "website",
+          "url": "https://telegram.dog/bar_bez_sayta",
+          "text": "Telegram",
+          "value": "https://telegram.dog/bar_bez_sayta"
+        }
+      ]
+    }
+  ],
+  "rubrics": [{"name": "Бары"}],
+  "schedule": {},
+  "point": {"lat": 55.757000, "lon": 37.618000},
+  "org": {"id": "7000000108799", "name": "Бар без сайта", "branch_count": 1}
+}

@@ -1,0 +1,35 @@
+# Секреты и артефакты сборки
+.git
+.gitignore
+__pycache__
+*.py[cod]
+*.egg-info
+.venv
+venv
+.env
+.idea
+.vscode
+
+# Результаты и логи
+data
+_out_*
+*.log
+logs
+
+# Тесты и служебные файлы
+tests
+_upstream
+.pytest_cache
+.coverage
+htmlcov
+.mypy_cache
+
+# Документация — оставляем README
+Dockerfile
+docker-compose.yml
+Makefile
+Procfile
+render.yaml
+railway.json
+fly.toml
+requirements-dev.txt

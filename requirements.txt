@@ -1,0 +1,23 @@
+# Версии зависимостей приложения.
+# Устанавливаются и локально (pip install -r requirements.txt),
+# и в Docker-образе.
+
+# --- Базовый парсер Parser2GIS (работа с браузером через CDP) ---
+parser-2gis>=1.2.1
+
+# --- HTTP-транспорт ---
+requests>=2.31
+brotli>=1.1
+
+# --- Табличные форматы (CSV/XLSX) ---
+pandas>=2.0
+openpyxl>=3.1
+
+# --- Веб-интерфейс ---
+Flask>=3.0
+gunicorn>=21.2
+# WSGI-сервер для Windows (gunicorn на Windows не работает).
+waitress>=3.0
+
+# --- Конфигурация ---
+python-dotenv>=1.0

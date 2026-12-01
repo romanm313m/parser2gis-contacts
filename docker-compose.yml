@@ -1,0 +1,48 @@
+# Локальный запуск всего стека: веб-интерфейс + сборщик в отдельном контейнере.
+#
+#   docker compose up --build
+#   docker compose run --rm cli parse --city Москва --query кофейня --format json
+
+services:
+  web:
+    build: .
+    image: parser2gis-contacts:latest
+    container_name: parser2gis-web
+    ports:
+      - "8000:8000"
+    environment:
+      TRANSPORT: browser
+      HEADLESS: "true"
+      CHROME_BINARY_PATH: /usr/local/bin/chromium-container
+      CHROME_MEMORY_LIMIT_MB: "384"
+      OUTPUT_DIR: /app/data
+      LOG_LEVEL: INFO
+      # Один процесс: состояние задач хранится в памяти процесса.
+      WEB_CONCURRENCY: "1"
+      # Секрет для сессий Flask — задайте свой.
+      SECRET_KEY: ${SECRET_KEY:-change-me-in-production}
+    volumes:
+      - contacts_data:/app/data
+    # Chromium требует дополнительного объёма памяти.
+    shm_size: "1gb"
+    restart: unless-stopped
+
+  # Разовый запуск CLI внутри того же образа.
+  cli:
+    build: .
+    image: parser2gis-contacts:latest
+    profiles: ["cli"]
+    environment:
+      TRANSPORT: browser
+      HEADLESS: "true"
+      CHROME_BINARY_PATH: /usr/local/bin/chromium-container
+      CHROME_MEMORY_LIMIT_MB: "384"
+      OUTPUT_DIR: /app/data
+    volumes:
+      - contacts_data:/app/data
+    shm_size: "1gb"
+    entrypoint: ["parser2gis-contacts"]
+    command: ["--help"]
+
+volumes:
+  contacts_data:

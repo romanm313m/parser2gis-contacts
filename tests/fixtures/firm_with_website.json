@@ -1,0 +1,89 @@
+{
+  "name": "Здрасте, кофейня",
+  "name_ex": {
+    "extension": "кофейня",
+    "primary": "Здрасте",
+    "short_name": "Здрасте"
+  },
+  "id": "70000001113359188_abc123",
+  "type": "branch",
+  "address_name": "Крымская набережная, 10 ст2",
+  "adm_div": [
+    {"id": "1", "name": "Россия", "type": "country"},
+    {"id": "5349042514588558", "name": "Москва", "type": "region"},
+    {"id": "4504222397630173", "name": "Москва", "type": "city"},
+    {"id": "4504209512726534", "name": "Якиманка", "type": "district"}
+  ],
+  "contact_groups": [
+    {
+      "contacts": [
+        {
+          "type": "website",
+          "url": "http://zdraste.ru",
+          "text": "zdraste.ru",
+          "value": "http://link.2gis.ru/1.2/305A18D7/online/20261201/project32/70000001113359188/null/k49Ab?http://zdraste.ru",
+          "print_text": "zdraste.ru",
+          "code": "70000001117663380"
+        },
+        {
+          "type": "website",
+          "url": "http://zdrastecafe.ru",
+          "text": "zdrastecafe.ru",
+          "value": "http://link.2gis.ru/1.2/6AEC5244?http://zdrastecafe.ru"
+        },
+        {
+          "type": "email",
+          "url": null,
+          "value": "info@zdraste.ru",
+          "text": "info@zdraste.ru"
+        },
+        {
+          "type": "vkontakte",
+          "url": "https://vk.ru/zdrastecoffeebar",
+          "value": "https://vk.ru/zdrastecoffeebar"
+        },
+        {
+          "type": "telegram",
+          "url": "https://t.me/zdrastecafe",
+          "value": "https://t.me/zdrastecafe"
+        },
+        {
+          "type": "max",
+          "url": "https://max.ru/join/9fZvDrRW7JOFsOfkrbWcTI6wxuc3gRikRDyeJtvlPLE",
+          "text": "https://max.ru/join/9fZvDrRW7JOFsOfkrbWcTI6wxuc3gRikRDyeJtvlPLE",
+          "value": "https://max.ru/join/9fZvDrRW7JOFsOfkrbWcTI6wxuc3gRikRDyeJtvlPLE"
+        },
+        {
+          "type": "phone",
+          "url": null,
+          "value": "+79966574489",
+          "text": "+7‒996‒657‒44‒89"
+        },
+        {
+          "type": "phone",
+          "url": null,
+          "value": "+74951234567",
+          "text": "+7 (495) 123-45-67"
+        },
+        {
+          "type": "website",
+          "url": "http://t.me/+X0ITYNollx1iOGEy",
+          "text": "Перейти в Telegram-канал",
+          "value": "http://link.2gis.ru/1.2/3D75C5"
+        }
+      ]
+    }
+  ],
+  "rubrics": [
+    {"name": "Кофейни"},
+    {"name": "Кафе"},
+    {"name": "Доставка еды"}
+  ],
+  "schedule": {
+    "Mon": {"working_hours": [{"from": "09:00", "to": "21:00"}]},
+    "Tue": {"working_hours": [{"from": "09:00", "to": "21:00"}]}
+  },
+  "point": {"lat": 55.735892, "lon": 37.605220},
+  "org": {"id": "7000000108717", "name": "Здрасте", "branch_count": 2},
+  "reviews": {"general_rating": 4.8, "general_review_count": 1200}
+}
