@@ -12,6 +12,7 @@ Write-Host ''
 Write-Host '  Parser2GIS Contacts — остановка' -ForegroundColor Cyan
 Write-Host '  ================================' -ForegroundColor Cyan
 
+Stop-ProcessByName 'watchdog' | Out-Null
 Stop-ProcessByName 'tunnel' | Out-Null
 Stop-ProcessByName 'backend' | Out-Null
 

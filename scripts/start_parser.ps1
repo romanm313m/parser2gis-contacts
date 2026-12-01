@@ -18,6 +18,8 @@ param(
     [switch]$KeepTunnel,
     [switch]$SkipDepsCheck,
     [switch]$Watch,
+    [switch]$Detach,
+    [switch]$WatchdogOnly,
     [int]$HealthTimeout = 90,
     [int]$TunnelTimeout = 120
 )
@@ -25,6 +27,15 @@ param(
 . (Join-Path $PSScriptRoot 'p2g_common.ps1')
 
 Initialize-RuntimeDir | Out-Null
+
+# Режим сторожа: только следить за туннелем, ничего не перезапуская.
+if ($WatchdogOnly) {
+    $cloudflared = Find-CloudflaredPath
+    Write-Host ''
+    Write-Host '  Parser2GIS Contacts — сторож туннеля' -ForegroundColor Cyan
+    Start-TunnelWatchdog -CloudflaredPath $cloudflared
+    exit 0
+}
 
 Write-Host ''
 Write-Host '  Parser2GIS Contacts — запуск локального Backend' -ForegroundColor Cyan
@@ -185,6 +196,32 @@ Write-Host "  Остановить: scripts\STOP_PARSER.bat    Проверит�
 Write-Host ''
 
 if ($Watch) {
+    if ($Detach) {
+        # Сторож запускается отдельным скрытым процессом: закрытие окна
+        # (или завершение сессии) его не убьёт — в отличие от запуска
+        # сторожа в этой же консоли.
+        Write-Info 'Запускаем сторож туннеля в фоне…'
+
+        $watchLog = Get-LogFilePath 'watchdog'
+        $watchErr = Get-LogFilePath 'watchdog-err'
+        $self = $MyInvocation.MyCommand.Path
+
+        $proc = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') `
+            -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden',
+                            '-File', $self, '-WatchdogOnly') `
+            -WorkingDirectory $ProjectRoot `
+            -RedirectStandardOutput $watchLog `
+            -RedirectStandardError $watchErr `
+            -WindowStyle Hidden `
+            -PassThru
+
+        Save-Pid 'watchdog' $proc.Id
+        Write-Ok "Сторож туннеля запущен в фоне (PID $($proc.Id))"
+        Write-Info "Журнал сторожа: $watchLog"
+        Write-Info 'Остановить вместе с Backend: scripts\STOP_PARSER.bat'
+        exit 0
+    }
+
     # Сторож: бесплатные туннели обрываются сами — поднимаем их заново.
     Write-Info 'Включён режим слежения за туннелем (Ctrl+C — остановить).'
     Start-TunnelWatchdog -CloudflaredPath $cloudflared

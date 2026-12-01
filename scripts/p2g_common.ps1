@@ -6,6 +6,15 @@
 
 $ErrorActionPreference = 'Stop'
 
+# PowerShell 5.1 перенаправляет вывод в файл в кодировке консоли (OEM),
+# из-за чего кириллица в журналах превращается в «????». UTF-8 решает это.
+try {
+    [Console]::OutputEncoding = [Text.Encoding]::UTF8
+    $OutputEncoding = [Text.Encoding]::UTF8
+} catch {
+    # У кого-то нет доступа к кодировке консоли — не критично.
+}
+
 #: Корень проекта.
 $ProjectRoot = Split-Path -Parent $PSScriptRoot
 
@@ -313,9 +322,9 @@ function Wait-ForTunnelUrl {
 
 # Проверяет, что по адресу отвечает /health.
 function Test-HealthUrl {
-    param([string]$Url)
+    param([string]$Url, [int]$TimeoutSeconds = 20)
     try {
-        $response = Invoke-WebRequest -Uri "$Url/health" -UseBasicParsing -TimeoutSec 10
+        $response = Invoke-WebRequest -Uri "$Url/health" -UseBasicParsing -TimeoutSec $TimeoutSeconds
         return ($response.StatusCode -eq 200)
     } catch {
         return $false
@@ -561,9 +570,11 @@ function Start-TunnelWithFallback {
 # компьютера или сети туннель должен подняться без участия человека.
 # Новый адрес пишется в runtime\backend-url.txt и в журнал.
 function Start-TunnelWatchdog {
-    param([string]$CloudflaredPath, [int]$IntervalSeconds = 30)
+    param([string]$CloudflaredPath, [int]$IntervalSeconds = 45, [int]$MaxFailures = 2)
 
     Write-Step 'Сторож туннеля запущен'
+
+    $failures = 0
 
     while ($true) {
         $proc = Get-LiveProcess 'tunnel'
@@ -585,20 +596,34 @@ function Start-TunnelWatchdog {
             }
         }
 
-        if (-not $healthy) {
-            $reason = if ($url) { 'туннель не отвечает' } else { 'нет адреса туннеля' }
-            Write-Warn "Туннель недоступен ($reason) — поднимаем заново."
-            if ($lastProvider -ne 'tailscale') {
-                Stop-ProcessByName 'tunnel' | Out-Null
+        if ($healthy) {
+            if ($failures -gt 0) {
+                Write-Ok 'Туннель снова отвечает.'
             }
-
-            $result = Start-TunnelWithFallback -CloudflaredPath $CloudflaredPath
-            if ($result) {
-                Set-Content -Path $urlFile -Value $result.Url -Encoding ascii
-                Write-Ok "Новый туннель ($($result.Provider)): $($result.Url)"
+            $failures = 0
+        } else {
+            $failures++
+            if ($failures -lt $MaxFailures) {
+                # Разовый сбой — обычное дело: сбор данных нагружает машину,
+                # и краевой узел отвечает с задержкой. Перезапускаем
+                # туннель только после нескольких неудачных проверок подряд.
+                Write-Warn "Проверка туннеля не удалась ($failures из $MaxFailures) — ждём следующей."
             } else {
-                Write-Err 'Не удалось поднять туннель. Следующая попытка через ' +
-                          "$IntervalSeconds с."
+                $reason = if ($url) { 'туннель не отвечает' } else { 'нет адреса туннеля' }
+                Write-Warn "Туннель недоступен ($reason) — поднимаем заново."
+                if ($lastProvider -ne 'tailscale') {
+                    Stop-ProcessByName 'tunnel' | Out-Null
+                }
+
+                $result = Start-TunnelWithFallback -CloudflaredPath $CloudflaredPath
+                if ($result) {
+                    Set-Content -Path $urlFile -Value $result.Url -Encoding ascii
+                    Write-Ok "Новый туннель ($($result.Provider)): $($result.Url)"
+                } else {
+                    Write-Err 'Не удалось поднять туннель. Следующая попытка через ' +
+                              "$IntervalSeconds с."
+                }
+                $failures = 0
             }
         }
 

@@ -88,6 +88,16 @@ if ($tunnelUrl) {
     $problems++
 }
 
+# --- Сторож туннеля -----------------------------------------------------
+
+Write-Step 'Сторож туннеля'
+$watchdog = Get-LiveProcess 'watchdog'
+if ($watchdog) {
+    Write-Ok "Сторож запущен (PID $($watchdog.Id)) — туннель восстанавливается сам"
+} else {
+    Write-Warn 'Сторож не запущен. Включите его: scripts\START_PARSER.bat -Watch'
+}
+
 # --- Окружение ----------------------------------------------------------
 
 Write-Step 'Окружение'
