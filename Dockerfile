@@ -85,6 +85,6 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
 
 # По умолчанию запускается веб-интерфейс.
 # Для CLI в контейнере: docker run <image> parser2gis-contacts parse --city Москва --query кофейня
-# ВРЕМЕННО: вместо веб-интерфейса запускается самопроверка внутри
-# контейнера (сбор + скачивание всех форматов, отчёт в логах сервиса).
-CMD ["python3", "/app/deploy/cloud_selfcheck.py"]
+# По умолчанию запускается веб-интерфейс.
+# Для CLI в контейнере: docker run <image> parser2gis-contacts parse --city Москва --query кофейня
+CMD ["gunicorn", "--config", "gunicorn.conf.py", "wsgi:app"]
