@@ -85,6 +85,32 @@ def _content_disposition(filename: str) -> str:
         _ascii_filename(filename), quoted)
 
 
+#: Локальные адреса — публичным адресом Backend не считаются.
+_LOCAL_HOST_RE = re.compile(r'^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$')
+
+#: Допустимый вид публичного хоста: домен или IP-адрес, с необязательным портом.
+_PUBLIC_HOST_RE = re.compile(r'^(\[[0-9a-f:.]+\]|[a-z0-9][a-z0-9.\-]*)(:\d{1,5})?$')
+
+
+def _public_url() -> str:
+    """Возвращает публичный адрес Backend по заголовку ``Host``.
+
+    За туннелем Backend получает запросы с ``Host``, равным адресу
+    туннеля. Этот адрес меняется при каждом перезапуске туннеля, и
+    сотрудникам приходится вводить его заново — поэтому Backend
+    сообщает его сам в ``/health``.
+
+    Локальные адреса и некорректный ``Host`` игнорируются: в ответ
+    попадает только проверенное значение.
+    """
+    host = (request.headers.get('Host') or '').strip().lower()
+    if not host or _LOCAL_HOST_RE.match(host):
+        return ''
+    if not _PUBLIC_HOST_RE.match(host):
+        return ''
+    return 'https://' + host
+
+
 @dataclass
 class Job:
     """Состояние фоновой задачи сбора данных."""
@@ -659,6 +685,19 @@ def _install_public_guards(app: Flask, security: PublicConfig,
     @app.before_request
     def _check_request() -> None:
         """Ограничивает частоту запросов и проверяет Origin."""
+        origin = request.headers.get('Origin')
+        origin_allowed = True
+
+        if origin:
+            origin_allowed = security.is_origin_allowed(origin)
+            if not origin_allowed:
+                # Ответ с чужим Origin уходит без CORS-заголовков, и браузер
+                # его вообще не покажет. Поэтому причина отказа должна быть
+                # видна в журнале Backend — иначе фронтенд получает только
+                # «TypeError: Failed to fetch» без объяснения.
+                logger.warning('Запрос с неразрешённым Origin: %s (путь %s)',
+                               origin, request.path)
+
         if request.method == 'OPTIONS':
             return None
         # /health должен отвечать всегда: его использует туннель и
@@ -666,9 +705,7 @@ def _install_public_guards(app: Flask, security: PublicConfig,
         if request.path == '/health':
             return None
 
-        origin = request.headers.get('Origin')
-        if security.strict_origin and origin and not security.is_origin_allowed(origin):
-            logger.warning('Запрос с неразрешённым Origin отклонён: %s', origin)
+        if security.strict_origin and origin and not origin_allowed:
             return jsonify({'error': 'Источник запроса не разрешён.'}), 403
 
         key = resolver.resolve(request.headers, request.remote_addr)
@@ -937,6 +974,11 @@ def create_app(settings: Settings | None = None,
             payload['mode'] = 'public'
             payload['active_jobs'] = manager.active_count()
             payload['max_active_jobs'] = security.max_active_jobs
+            # Публичный адрес туннеля: он меняется при каждом перезапуске,
+            # и без него сотрудники не знают, что вводить в адресную строку.
+            public_url = _public_url()
+            if public_url:
+                payload['public_url'] = public_url
         return jsonify(payload)
 
     @app.errorhandler(500)

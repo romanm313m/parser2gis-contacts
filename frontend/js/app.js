@@ -29,6 +29,23 @@
 
   /* ---------- Блок подключения ---------- */
 
+  /**
+   * Заголовок блока подключения для каждой причины.
+   *
+   * Раньше здесь стояло одно «Backend недоступен» на все случаи, из-за
+   * чего опечатка в адресе, мёртвый туннель и запрет по CORS выглядели
+   * одинаково. Теперь заголовок называет причину, а подробности — в
+   * сообщении ниже.
+   */
+  var ERROR_HEADLINES = {
+    'no-backend': 'Адрес Backend не задан',
+    'unreachable': 'Адрес не отвечает',
+    'blocked': 'Ответ заблокирован браузером',
+    'http': 'Backend ответил ошибкой',
+    'network': 'Сеть недоступна',
+    'unknown': 'Ошибка подключения'
+  };
+
   function setConnection(state, text, message, messageKind) {
     var dot = $('conn-dot');
     var badge = $('conn-badge');
@@ -51,11 +68,42 @@
     }
   }
 
+  /** Показывает технические подробности ошибки (для владельца Backend). */
+  function setDetail(text) {
+    var box = $('conn-detail');
+    if (!box) return;
+    if (text) {
+      box.textContent = text;
+      box.className = 'message detail show';
+    } else {
+      box.textContent = '';
+      box.className = 'message detail';
+    }
+  }
+
+  /** Заголовок для ошибки — по её виду. */
+  function errorHeadline(err) {
+    if (err && err.kind && ERROR_HEADLINES[err.kind]) {
+      return ERROR_HEADLINES[err.kind];
+    }
+    return 'Ошибка подключения';
+  }
+
+  /** Текст ошибки, понятный пользователю. */
   function describeError(err) {
-    if (err && err.kind === 'no-backend') return err.message;
-    if (err && err.kind === 'http') return err.message;
-    if (err && err.kind === 'network') return err.message;
-    return 'Неизвестная ошибка: ' + (err && err.message ? err.message : String(err));
+    if (err && err.message) return err.message;
+    return 'Неизвестная ошибка: ' + String(err);
+  }
+
+  /** Технические подробности: что именно сломалось. */
+  function describeDetail(err) {
+    if (!err) return '';
+    var parts = [];
+    if (err.kind) parts.push('причина: ' + err.kind);
+    if (err.url) parts.push('адрес: ' + err.url);
+    if (err.status) parts.push('HTTP: ' + err.status);
+    if (err.detail) parts.push('детали: ' + err.detail);
+    return parts.join(' · ');
   }
 
   /** Проверяет Backend и запоминает адрес в браузере. */
@@ -66,12 +114,14 @@
     if (!raw) {
       setConnection('', 'Адрес Backend не задан',
         'Введите адрес, который прислал владелец, и нажмите «Проверить соединение».', 'err');
+      setDetail('');
       return Promise.resolve(false);
     }
 
     var normalized = Api.setBaseUrl(raw);
     input.value = normalized;
     setConnection('wait', 'Проверяем соединение…', '', null);
+    setDetail('');
 
     return Api.checkHealth().then(function (info) {
       Api.saveBaseUrl(normalized);
@@ -83,12 +133,26 @@
       }
       setConnection('ok', 'Backend доступен',
         'Соединение установлено' + (details.length ? ' (' + details.join(', ') + ')' : '') + '.', 'ok');
+      if (info.publicUrl) {
+        setDetail('Публичный адрес Backend: ' + info.publicUrl);
+      }
       loadCatalogs();
       return true;
     }).catch(function (err) {
-      setConnection('err', 'Backend недоступен', describeError(err), 'err');
+      console.error('Не удалось подключиться к Backend:', err);
+      setConnection('err', errorHeadline(err), describeError(err), 'err');
+      setDetail(describeDetail(err));
       return false;
     });
+  }
+
+  /** Забывает сохранённый адрес и очищает поле. */
+  function forgetAddress() {
+    Api.forgetBaseUrl();
+    $('backend-url').value = '';
+    setConnection('', 'Адрес Backend не задан',
+      'Введите адрес, который прислал владелец, и нажмите «Проверить соединение».', 'err');
+    setDetail('');
   }
 
   /* ---------- Справочники ---------- */
@@ -231,6 +295,13 @@
       checkConnection();
     });
 
+    var forget = $('forget-address');
+    if (forget) {
+      forget.addEventListener('click', function () {
+        forgetAddress();
+      });
+    }
+
     $('backend-url').addEventListener('keydown', function (event) {
       if (event.key === 'Enter') {
         event.preventDefault();
@@ -239,8 +310,12 @@
     });
 
     Api.resolveBaseUrl().then(function (baseUrl) {
-      if (baseUrl) {
+      // Поле не затираем, если пользователь уже что-то ввёл: сохранённый
+      // адрес мог устареть, и тогда правка важнее подстановки.
+      if (baseUrl && !$('backend-url').value.trim()) {
         $('backend-url').value = baseUrl;
+      }
+      if (baseUrl) {
         checkConnection();
       } else {
         setConnection('', 'Адрес Backend не задан',

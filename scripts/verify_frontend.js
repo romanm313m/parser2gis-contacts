@@ -57,9 +57,17 @@ function buildWindow() {
   const storage = makeStorage();
   const window = {
     localStorage: storage,
-    location: { search: '', href: 'https://romanm313m.github.io/parser2gis-contacts/' },
+    location: {
+      search: '',
+      href: 'https://romanm313m.github.io/parser2gis-contacts/',
+      origin: 'https://romanm313m.github.io',
+    },
     fetch: makeFetch(),
     URLSearchParams,
+    URL,
+    AbortController,
+    setTimeout,
+    clearTimeout,
     console,
   };
   window.window = window;
@@ -197,6 +205,10 @@ async function main() {
   }
 
   // --- Понятная ошибка при недоступном Backend ----------------------------
+  // fetch() не различает «сервер не отвечает» и «ответ заблокирован
+  // браузером», поэтому фронтенд делает дополнительный запрос без
+  // CORS-проверки. Здесь хост не отвечает вовсе — значит, причина
+  // «адрес недоступен», а не «ответ заблокирован».
 
   Api.setBaseUrl('https://127.0.0.1:59999');
   try {
@@ -204,9 +216,30 @@ async function main() {
     check('Недоступный Backend даёт понятную ошибку', false, 'ошибки не было');
   } catch (err) {
     check('Недоступный Backend даёт понятную ошибку',
-      err.kind === 'network' && err.message.indexOf('START_PARSER') !== -1,
-      err.kind);
+      err.kind === 'unreachable' && err.message.indexOf('127.0.0.1:59999') !== -1,
+      err.kind + ': ' + err.message.slice(0, 60));
   }
+
+  // --- Подсказка об опечатке в домене --------------------------------------
+
+  check('Опечатка в домене распознаётся',
+    Api.typoHint('https://e28665025e2e081d-87-76-14-49.serveusercontent.com')
+      .indexOf('serveousercontent.com') !== -1,
+    Api.typoHint('https://e28665025e2e081d-87-76-14-49.serveusercontent.com'));
+  check('Правильный домен не считается опечаткой',
+    Api.typoHint('https://1dc66615a9109e1b-87-76-14-49.serveousercontent.com')
+      .indexOf('serveousercontent.com') === -1,
+    Api.typoHint('https://1dc66615a9109e1b-87-76-14-49.serveousercontent.com'));
+
+  // --- Непроверенный адрес не попадает в localStorage ----------------------
+
+  const window2 = buildWindow();
+  window2.location.search = '?backend=https://stale-tunnel.example.com';
+  const Api2 = loadApi(window2);
+  await Api2.resolveBaseUrl();
+  check('Адрес из ссылки не сохраняется без проверки',
+    window2.localStorage.getItem('p2g.backendUrl') === null,
+    String(window2.localStorage.getItem('p2g.backendUrl')));
 
   console.log('');
   if (failed === 0) {

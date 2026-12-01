@@ -172,6 +172,148 @@ def test_preflight_request_is_allowed(client):
         'https://romanm313m.github.io'
 
 
+# --- CORS: страница на GitHub Pages и предзапросы -------------------------
+
+#: Origin страницы, опубликованной на GitHub Pages.
+PAGES_ORIGIN = 'https://romanm313m.github.io'
+
+
+def test_pages_origin_is_allowed_exactly(security):
+    """Origin GitHub Pages разрешён ровно и отдаётся без изменений."""
+    assert security.is_origin_allowed(PAGES_ORIGIN)
+    assert security.cors_headers(PAGES_ORIGIN)['Access-Control-Allow-Origin'] == PAGES_ORIGIN
+
+
+def test_pages_origin_lookalikes_are_not_allowed(security):
+    """Похожие на GitHub Pages домены не разрешены."""
+    for host in ('https://romanm313m.github.io.evil.example',
+                 'https://romanm313m.github.io:8443',
+                 'http://romanm313m.github.io',
+                 'https://romanm313m.github.io.attacker.example'):
+        assert not security.is_origin_allowed(host), host
+        assert security.cors_headers(host) == {}, host
+
+
+def test_default_config_allows_pages_origin(monkeypatch):
+    """Даже без ALLOWED_ORIGINS страница GitHub Pages разрешена."""
+    monkeypatch.delenv('ALLOWED_ORIGINS', raising=False)
+    config = PublicConfig.from_env()
+    assert config.is_origin_allowed(PAGES_ORIGIN)
+    assert config.cors_headers(PAGES_ORIGIN)['Access-Control-Allow-Origin'] == PAGES_ORIGIN
+
+
+def test_env_origins_replace_defaults(monkeypatch):
+    """Явный ALLOWED_ORIGINS отменяет список по умолчанию."""
+    monkeypatch.setenv('ALLOWED_ORIGINS',
+                       'https://romanm313m.github.io,https://preview.example')
+    config = PublicConfig.from_env()
+    assert config.is_origin_allowed(PAGES_ORIGIN)
+    assert config.is_origin_allowed('https://preview.example')
+    assert not config.is_origin_allowed('http://localhost:8000')
+
+
+def test_preflight_allows_content_type_header(client):
+    """Предзапрос с заголовком content-type разрешён."""
+    response = client.options('/api/jobs', headers={
+        'Origin': PAGES_ORIGIN,
+        'Access-Control-Request-Method': 'POST',
+        'Access-Control-Request-Headers': 'content-type',
+    })
+    assert response.status_code in (200, 204)
+    assert response.headers.get('Access-Control-Allow-Origin') == PAGES_ORIGIN
+    allowed = (response.headers.get('Access-Control-Allow-Headers') or '').lower()
+    assert 'content-type' in allowed
+
+
+def test_preflight_for_health_is_allowed(client):
+    """Предзапрос к /health разрешён."""
+    response = client.options('/health', headers={
+        'Origin': PAGES_ORIGIN,
+        'Access-Control-Request-Method': 'GET',
+    })
+    assert response.status_code in (200, 204)
+    assert response.headers.get('Access-Control-Allow-Origin') == PAGES_ORIGIN
+    assert 'GET' in (response.headers.get('Access-Control-Allow-Methods') or '')
+
+
+def test_preflight_from_foreign_origin_has_no_cors_headers(client):
+    """Чужой Origin не получает CORS-заголовков и не получает «*»."""
+    response = client.options('/api/jobs', headers={
+        'Origin': 'https://evil.example.com',
+        'Access-Control-Request-Method': 'POST',
+    })
+    assert response.headers.get('Access-Control-Allow-Origin') is None
+    assert response.headers.get('Access-Control-Allow-Origin') != '*'
+
+
+def test_error_response_keeps_cors_headers(client):
+    """Ответ с ошибкой тоже несёт CORS-заголовки."""
+    response = client.post('/api/jobs',
+                           json={'city': 'Москва', 'query': 'x', 'unknown': 1},
+                           headers={'Origin': PAGES_ORIGIN})
+    assert response.status_code == 400
+    assert response.headers.get('Access-Control-Allow-Origin') == PAGES_ORIGIN
+
+
+def test_not_found_keeps_cors_headers(client):
+    """Ответ 404 тоже несёт CORS-заголовки."""
+    response = client.get('/api/nope', headers={'Origin': PAGES_ORIGIN})
+    assert response.status_code == 404
+    assert response.headers.get('Access-Control-Allow-Origin') == PAGES_ORIGIN
+
+
+def test_create_job_from_pages_origin_gets_cors_headers(client):
+    """POST /api/jobs с Origin GitHub Pages отвечает с CORS-заголовками."""
+    response = client.post('/api/jobs',
+                           json={'city': 'Город Которого Нет 999',
+                                 'query': 'кофейня', 'transport': 'http'},
+                           headers={'Origin': PAGES_ORIGIN})
+    assert response.status_code == 202
+    assert response.headers.get('Access-Control-Allow-Origin') == PAGES_ORIGIN
+
+
+def test_cors_response_varies_by_origin(client):
+    """Ответ помечает, что зависит от Origin."""
+    response = client.get('/health', headers={'Origin': PAGES_ORIGIN})
+    assert 'Origin' in (response.headers.get('Vary') or '')
+
+
+# --- Публичный адрес Backend ----------------------------------------------
+
+def test_public_url_reports_tunnel_host(app):
+    """В /health виден публичный адрес туннеля."""
+    from parser2gis_contacts.web import _public_url
+
+    with app.test_request_context(
+            '/health', headers={'Host': 'abc123-87-76-14-49.serveousercontent.com'}):
+        assert _public_url() == 'https://abc123-87-76-14-49.serveousercontent.com'
+
+
+def test_public_url_hides_local_host(app):
+    """Локальный адрес не выдаётся за публичный."""
+    from parser2gis_contacts.web import _public_url
+
+    for host in ('127.0.0.1:8000', 'localhost:8000', '[::1]:8000'):
+        with app.test_request_context('/health', headers={'Host': host}):
+            assert _public_url() == ''
+
+
+def test_public_url_ignores_malformed_host(app):
+    """Некорректный Host не попадает в публичный адрес."""
+    from parser2gis_contacts.web import _public_url
+
+    for host in ('evil.example.com/path', 'host with spaces', 'a"b'):
+        with app.test_request_context('/health', headers={'Host': host}):
+            assert _public_url() == ''
+
+
+def test_health_contains_public_url(client):
+    """Ответ /health содержит публичный адрес."""
+    response = client.get('/health', base_url='https://abc123-87-76-14-49.serveousercontent.com')
+    assert response.get_json()['public_url'] == \
+        'https://abc123-87-76-14-49.serveousercontent.com'
+
+
 # --- Лимиты --------------------------------------------------------------
 
 def test_rate_limiter_blocks_after_limit():

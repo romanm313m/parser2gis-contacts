@@ -207,6 +207,14 @@ td a { color: var(--accent); }
 .message.err { border-color: #6b2727; color: #ffb3b3; }
 .message.ok { border-color: #1d5c42; color: #9fe8c6; }
 
+/* Технические подробности ошибки — мелким моноширинным шрифтом. */
+.message.detail {
+  margin-top: 8px;
+  font-size: 12px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color: #8b94a7;
+}
+
 .notice {
   border-left: 3px solid var(--warn);
   background: rgba(255, 180, 84, .07);

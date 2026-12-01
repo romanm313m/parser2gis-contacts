@@ -28,6 +28,7 @@
       </div>
       <div class="actions">
         <button type="button" class="secondary" id="check-connection">Проверить соединение</button>
+        <button type="button" class="secondary" id="forget-address">Забыть адрес</button>
       </div>
     </div>
 
@@ -38,14 +39,16 @@
     </div>
 
     <div class="message" id="conn-message"></div>
+    <div class="message detail" id="conn-detail"></div>
 
     <p class="hint">
       Адрес выдаёт владелец компьютера при запуске <code>START_PARSER.bat</code>.
       Он сохраняется в этом браузере — вводить его заново не придётся.
       Если владелец перезапустил Backend и адрес туннеля изменился,
       вставьте новый адрес и нажмите «Проверить соединение».
-      Адрес может заканчиваться на <code>.trycloudflare.com</code>
-      или на <code>.app.lhr.life</code> — вставляйте тот, что прислал владелец.
+      Адрес может заканчиваться на <code>.trycloudflare.com</code>,
+      на <code>.app.lhr.life</code> или на <code>.serveousercontent.com</code> —
+      вставляйте тот, что прислал владелец, целиком и без опечаток.
     </p>
   </div>
 
