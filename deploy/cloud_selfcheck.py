@@ -169,14 +169,15 @@ def main():
     cities = json.loads(raw.decode("utf-8"))
     check("cities catalog", status == 200 and len(cities) > 100, "%d cities" % len(cities))
 
-    # Задача заводится через публичный домен (проверяем edge), но опрос и
-    # скачивание идут по локальному адресу: во время переключения деплоя
-    # внешний домен может отдать запрос прошлому инстансу.
+    # Задача заводится и опрашивается по локальному адресу: во время
+    # переключения деплоя внешний домен отдаёт запрос прошлому инстансу,
+    # где такой задачи нет (404). Публичная выгрузка проверяется отдельно
+    # внутри run_job — как best effort.
     for fmt in ("json", "csv", "xlsx"):
         try:
-            run_job(PUBLIC, fmt, "public", poll_base=LOCAL)
+            run_job(LOCAL, fmt, "cloud", poll_base=LOCAL)
         except Exception as exc:
-            check("public %s: exception" % fmt, False, repr(exc))
+            check("cloud %s: exception" % fmt, False, repr(exc))
 
     log("")
     log("SELFTEST_RESULT failures=%s" % (", ".join(failures) if failures else "none"))
