@@ -204,7 +204,10 @@
       throw new ApiError(
         'Не удалось обратиться к Backend по адресу ' + url + '. ' +
         'Проверьте, что Backend запущен (START_PARSER.bat), адрес введён верно ' +
-        'и его Origin разрешён в ALLOWED_ORIGINS.',
+        'и его Origin разрешён в ALLOWED_ORIGINS. ' +
+        'Если Backend работает, а адрес не отвечает — скорее всего, ' +
+        'владелец перезапустил Backend и адрес туннеля изменился: ' +
+        'попросите у него актуальный адрес.',
         { kind: 'network', detail: String(err && err.message ? err.message : err) }
       );
     });

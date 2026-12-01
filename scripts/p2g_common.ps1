@@ -356,16 +356,24 @@ function Get-TunnelProviders {
     $localhostRun = @{
         Name = 'localhost-run'
         Kind = 'ssh'
-        Args = @('-o', 'StrictHostKeyChecking=no', '-o', 'ServerAliveInterval=30',
+        Args = @('-o', 'StrictHostKeyChecking=no', '-o', 'ServerAliveInterval=15',
+                '-o', 'ServerAliveCountMax=3',
                 '-R', '80:127.0.0.1:8000', 'nokey@localhost.run')
         Pattern = 'https://[a-zA-Z0-9\-]+\.app\.lhr\.life'
     }
     $serveo = @{
         Name = 'serveo'
         Kind = 'ssh'
-        Args = @('-o', 'StrictHostKeyChecking=no', '-o', 'ServerAliveInterval=30',
+        Args = @('-o', 'StrictHostKeyChecking=no', '-o', 'ServerAliveInterval=15',
+                '-o', 'ServerAliveCountMax=3',
                 '-R', '80:127.0.0.1:8000', 'serveo.net')
         Pattern = 'https://[a-zA-Z0-9\-]+\.serveousercontent\.com|https://[a-zA-Z0-9\-]+\.serveo\.net'
+    }
+    # Tailscale Funnel — единственный провайдер с ПОСТОЯННЫМ адресом.
+    # Требует разовой регистрации (tailscale up) — см. scripts\setup_tailscale.ps1.
+    $tailscale = @{
+        Name = 'tailscale'
+        Kind = 'tailscale'
     }
 
     switch ($configured) {
@@ -373,8 +381,51 @@ function Get-TunnelProviders {
         'localhost' { return @($localhostRun) }
         'localhost-run' { return @($localhostRun) }
         'serveo' { return @($serveo) }
-        default { return @($cloudflare, $localhostRun, $serveo) }
+        'tailscale' { return @($tailscale) }
+        default { return @($cloudflare, $localhostRun, $serveo, $tailscale) }
     }
+}
+
+# Поднимает Tailscale Funnel — туннель с постоянным адресом.
+#
+# Требует установленного Tailscale и разового входа (`tailscale up`).
+# Адрес не меняется при перезапусках — сотрудникам достаточно один раз
+# сохранить его в браузере.
+function Start-TailscaleFunnel {
+    param([int]$Port = 8000)
+
+    $exe = Get-Command 'tailscale.exe' -ErrorAction SilentlyContinue
+    if (-not $exe) {
+        $candidates = @(
+            (Join-Path $env:ProgramFiles 'Tailscale\tailscale.exe'),
+            (Join-Path ${env:ProgramFiles(x86)} 'Tailscale\tailscale.exe'),
+            (Join-Path $env:LOCALAPPDATA 'Tailscale\tailscale.exe')
+        )
+        foreach ($path in $candidates) {
+            if ($path -and (Test-Path $path)) { $exe = @{ Source = $path }; break }
+        }
+    }
+    if (-not $exe) {
+        Write-Warn 'Tailscale не установлен — постоянный адрес недоступен.'
+        return $null
+    }
+
+    # Funnel работает фоновой службой в самом Tailscale.
+    try {
+        & $exe.Source funnel --bg $Port 2>&1 | Out-Null
+    } catch {
+        Write-Warn "Не удалось включить Tailscale Funnel: $($_.Exception.Message)"
+        return $null
+    }
+    Start-Sleep -Seconds 3
+
+    $status = (& $exe.Source funnel status 2>&1 | Out-String)
+    $match = [regex]::Match($status, 'https://[a-zA-Z0-9\-\.]+\.ts\.net')
+    if (-not $match.Success) {
+        Write-Warn 'Tailscale Funnel не выдал адрес (возможно, не выполнен `tailscale up`).'
+        return $null
+    }
+    return $match.Value
 }
 
 # Запускает Cloudflare Quick Tunnel. Возвращает адрес или $null.
@@ -483,6 +534,9 @@ function Start-TunnelWithFallback {
             if ($provider.Kind -eq 'cloudflare') {
                 Write-Info "Пробуем Cloudflare Quick Tunnel (попытка $attempt)…"
                 $url = Start-CloudflareTunnel -CloudflaredPath $CloudflaredPath -TimeoutSeconds 45
+            } elseif ($provider.Kind -eq 'tailscale') {
+                Write-Info "Пробуем Tailscale Funnel (постоянный адрес)…"
+                $url = Start-TailscaleFunnel -Port $BackendPort
             } else {
                 Write-Info "Пробуем SSH-туннель «$($provider.Name)» (попытка $attempt)…"
                 $url = Start-SshTunnel -Provider $provider -TimeoutSeconds 75
@@ -507,7 +561,7 @@ function Start-TunnelWithFallback {
 # компьютера или сети туннель должен подняться без участия человека.
 # Новый адрес пишется в runtime\backend-url.txt и в журнал.
 function Start-TunnelWatchdog {
-    param([string]$CloudflaredPath, [int]$IntervalSeconds = 60)
+    param([string]$CloudflaredPath, [int]$IntervalSeconds = 30)
 
     Write-Step 'Сторож туннеля запущен'
 
@@ -517,15 +571,26 @@ function Start-TunnelWatchdog {
         $urlFile = Get-TunnelUrlFile
         if (Test-Path $urlFile) { $url = (Get-Content $urlFile -Raw).Trim() }
 
+        $providerFile = Get-TunnelProviderFile
+        $lastProvider = ''
+        if (Test-Path $providerFile) { $lastProvider = (Get-Content $providerFile -Raw).Trim() }
+
         $healthy = $false
-        if ($proc -and $url) {
-            $healthy = Test-HealthUrl -Url $url
+        if ($url) {
+            if ($lastProvider -eq 'tailscale') {
+                # Funnel — фоновая служба Tailscale, отдельного процесса нет.
+                $healthy = Test-HealthUrl -Url $url
+            } else {
+                $healthy = ($null -ne $proc) -and (Test-HealthUrl -Url $url)
+            }
         }
 
         if (-not $healthy) {
-            $reason = if (-not $proc) { 'процесс туннеля не запущен' } else { 'туннель не отвечает' }
+            $reason = if ($url) { 'туннель не отвечает' } else { 'нет адреса туннеля' }
             Write-Warn "Туннель недоступен ($reason) — поднимаем заново."
-            Stop-ProcessByName 'tunnel' | Out-Null
+            if ($lastProvider -ne 'tailscale') {
+                Stop-ProcessByName 'tunnel' | Out-Null
+            }
 
             $result = Start-TunnelWithFallback -CloudflaredPath $CloudflaredPath
             if ($result) {
