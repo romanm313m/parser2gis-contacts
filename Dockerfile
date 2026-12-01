@@ -63,6 +63,10 @@ COPY wsgi.py gunicorn.conf.py ./
 # Устанавливаем сам пакет, чтобы работал entry point `parser2gis-contacts`.
 RUN pip install --no-cache-dir --no-deps -e .
 
+# Служебный скрипт самопроверки: запускается как start command вручную,
+# проверяет работу приложения прямо внутри контейнера (сбор + выгрузки).
+COPY deploy/cloud_selfcheck.py ./deploy/cloud_selfcheck.py
+
 # Каталог для результатов. Постоянный том сюда не подключается: файлы
 # выгрузки создаются заново при каждом скачивании из записей задачи в памяти.
 RUN mkdir -p /app/data
