@@ -396,7 +396,6 @@ function Start-CloudflareTunnel {
         -PassThru
 
     Save-Pid 'tunnel' $proc.Id
-    Set-Content -Path (Get-TunnelProviderFile) -Value 'cloudflare' -Encoding ascii
 
     $url = Wait-ForTunnelUrl -TimeoutSeconds $TimeoutSeconds
     if (-not $url) { return $null }
@@ -405,6 +404,7 @@ function Start-CloudflareTunnel {
     if (-not (Wait-ForTunnelReady -Url $url -TimeoutSeconds 25)) {
         return $null
     }
+    Set-Content -Path (Get-TunnelProviderFile) -Value 'cloudflare' -Encoding ascii
     return $url
 }
 
@@ -432,7 +432,6 @@ function Start-SshTunnel {
         -PassThru
 
     Save-Pid 'tunnel' $proc.Id
-    Set-Content -Path (Get-TunnelProviderFile) -Value $Provider.Name -Encoding ascii
 
     $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
     while ((Get-Date) -lt $deadline) {
@@ -441,7 +440,12 @@ function Start-SshTunnel {
             $match = [regex]::Match($text, $Provider.Pattern)
             if ($match.Success) {
                 $url = $match.Value
-                if (Wait-ForTunnelReady -Url $url -TimeoutSeconds 25) { return $url }
+                if (Wait-ForTunnelReady -Url $url -TimeoutSeconds 25) {
+                    # Провайдера запоминаем только после успеха — иначе
+                    # следующий запуск начал бы с заведомо нерабочего.
+                    Set-Content -Path (Get-TunnelProviderFile) -Value $Provider.Name -Encoding ascii
+                    return $url
+                }
                 Write-Warn "Адрес $url не отвечает — пробуем следующий провайдер."
                 return $null
             }
@@ -454,10 +458,25 @@ function Start-SshTunnel {
 }
 
 # Поднимает туннель, перебирая провайдеров, пока не получит рабочий адрес.
+#
+# Провайдер, который сработал в прошлый раз, проверяется первым: если
+# Cloudflare с этой сети недоступен, незачем тратить на него минуту при
+# каждом восстановлении.
 function Start-TunnelWithFallback {
     param([string]$CloudflaredPath, [int]$AttemptsPerProvider = 2)
 
     $providers = Get-TunnelProviders
+
+    $lastProvider = ''
+    $providerFile = Get-TunnelProviderFile
+    if (Test-Path $providerFile) { $lastProvider = (Get-Content $providerFile -Raw).Trim() }
+
+    if ($lastProvider) {
+        $preferred = @($providers | Where-Object { $_.Name -eq $lastProvider })
+        $rest = @($providers | Where-Object { $_.Name -ne $lastProvider })
+        $providers = @($preferred) + @($rest)
+        Write-Info "Сначала пробуем прошлый рабочий провайдер: $lastProvider"
+    }
 
     for ($attempt = 1; $attempt -le $AttemptsPerProvider; $attempt++) {
         foreach ($provider in $providers) {
