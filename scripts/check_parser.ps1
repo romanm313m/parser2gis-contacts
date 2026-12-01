@@ -1,4 +1,4 @@
-# Проверка работоспособности Parser2GIS Contacts.
+﻿# Проверка работоспособности Parser2GIS Contacts.
 #
 # Показывает состояние Backend, туннеля и окружения.
 # Код возврата: 0 — всё работает, 1 — есть проблема.
@@ -55,19 +55,28 @@ if (Test-Path $urlFile) {
     $tunnelUrl = (Get-Content $urlFile -Raw).Trim()
 }
 
+$providerFile = Get-TunnelProviderFile
+$provider = ''
+if (Test-Path $providerFile) { $provider = (Get-Content $providerFile -Raw).Trim() }
+
 if (-not $tunnelUrl) {
-    foreach ($name in @('tunnel', 'tunnel-err')) {
+    foreach ($name in @('tunnel', 'tunnel-err', 'ssh-localhost-run', 'ssh-serveo')) {
         $logPath = Get-LogFilePath $name
         if (-not (Test-Path $logPath)) { continue }
         $text = Get-Content -Path $logPath -Raw -ErrorAction SilentlyContinue
         if (-not $text) { continue }
         $match = [regex]::Match($text, 'https://[a-zA-Z0-9\-]+\.trycloudflare\.com')
         if ($match.Success) { $tunnelUrl = $match.Value; break }
+        $match = [regex]::Match($text, 'https://[a-zA-Z0-9\-]+\.app\.lhr\.life')
+        if ($match.Success) { $tunnelUrl = $match.Value; break }
+        $match = [regex]::Match($text, 'https://[a-zA-Z0-9\-]+\.serveousercontent\.com')
+        if ($match.Success) { $tunnelUrl = $match.Value; break }
     }
 }
 
 if ($tunnelUrl) {
-    Write-Ok "Адрес: $tunnelUrl"
+    $label = if ($provider) { " ($provider)" } else { '' }
+    Write-Ok "Адрес$label : $tunnelUrl"
     if (Test-HealthUrl -Url $tunnelUrl) {
         Write-Ok "Через туннель отвечает $tunnelUrl/health"
     } else {

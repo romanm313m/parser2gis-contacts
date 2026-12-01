@@ -1,4 +1,4 @@
-# Копирует эталонный workflow GitHub Pages в .github/workflows/.
+﻿# Копирует эталонный workflow GitHub Pages в .github/workflows/.
 #
 # GitHub Actions читает workflow только из .github/workflows, поэтому
 # файл-эталон хранится в deploy/, а рабочая копия — рядом с кодом.

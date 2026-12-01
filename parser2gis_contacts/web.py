@@ -882,7 +882,12 @@ def create_app(settings: Settings | None = None,
 
     @app.route('/api/jobs/<job_id>/download')
     def api_job_download(job_id: str) -> Response:
-        """Отдаёт готовый файл с результатами."""
+        """Отдаёт готовый файл с результатами.
+
+        Формат берётся из задачи, но его можно переопределить параметром
+        ``?format=json|csv|xlsx`` — так один и тот же результат выгружается
+        в нужном виде без повторного сбора.
+        """
         if security is not None and not is_valid_job_id(job_id):
             return jsonify({'error': 'Задача не найдена'}), 404
 
@@ -893,6 +898,12 @@ def create_app(settings: Settings | None = None,
             return jsonify({'error': 'Нет данных для выгрузки'}), 404
 
         fmt = job.file_format if job.file_format in ('json', 'csv', 'xlsx') else 'json'
+        requested = str(request.args.get('format', '')).strip().lower()
+        if requested:
+            if requested not in ('json', 'csv', 'xlsx'):
+                return jsonify({'error': 'Допустимы форматы: json, csv, xlsx.'}), 400
+            fmt = requested
+
         output_dir = Path(settings.output_dir)
         output_dir.mkdir(parents=True, exist_ok=True)
         # Имя файла собирается только из проверенных значений: путь к файлу

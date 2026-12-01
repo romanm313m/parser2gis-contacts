@@ -1,4 +1,4 @@
-# Автоматический запуск Parser2GIS Contacts после входа в Windows.
+﻿# Автоматический запуск Parser2GIS Contacts после входа в Windows.
 #
 # Создаёт задачу Планировщика Windows, которая при входе в систему
 # поднимает Backend и Quick Tunnel в фоновом режиме (без окна).

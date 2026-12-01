@@ -65,7 +65,7 @@
 
     if (!raw) {
       setConnection('', 'Адрес Backend не задан',
-        'Введите адрес, который прислал владелец (например, https://xxxx.trycloudflare.com).', 'err');
+        'Введите адрес, который прислал владелец, и нажмите «Проверить соединение».', 'err');
       return Promise.resolve(false);
     }
 
@@ -168,10 +168,7 @@
       $('start').disabled = false;
 
       if (job.status === 'done') {
-        var fmt = String(job.file_format || 'json').toUpperCase();
-        var href = Api.downloadUrl(id);
-        $('downloads').innerHTML =
-          '<p><a href="' + escapeHtml(href) + '" rel="noopener">Скачать ' + fmt + '</a></p>';
+        $('downloads').innerHTML = renderDownloads(id, job.file_format || 'json');
         renderTable(job.preview || []);
       } else if (job.status === 'empty') {
         $('job-logs').textContent += '\n\nПо этому запросу ничего не найдено.';
@@ -182,6 +179,18 @@
       $('job-logs').textContent = 'Ошибка опроса задачи: ' + describeError(err);
       console.error('Ошибка опроса задачи:', err);
     });
+  }
+
+  /** Ссылки на выгрузку результата в трёх форматах. */
+  function renderDownloads(id, currentFormat) {
+    var formats = ['json', 'csv', 'xlsx'];
+    var links = formats.map(function (format) {
+      var href = Api.downloadUrl(id, format);
+      var mark = format === String(currentFormat).toLowerCase() ? ' (выбран при сборе)' : '';
+      return '<a href="' + escapeHtml(href) + '" rel="noopener">Скачать ' +
+        format.toUpperCase() + mark + '</a>';
+    });
+    return '<p>' + links.join(' &nbsp;·&nbsp; ') + '</p>';
   }
 
   function renderTable(rows) {

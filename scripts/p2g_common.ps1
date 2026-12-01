@@ -1,4 +1,4 @@
-# Общие функции для скриптов запуска Parser2GIS Contacts.
+﻿# Общие функции для скриптов запуска Parser2GIS Contacts.
 #
 # Файл подключается через dot-sourcing:
 #
@@ -170,6 +170,22 @@ function Install-Cloudflared {
 
 # --- Runtime-файлы ------------------------------------------------------
 
+# Читает значение из файла .env (без загрузки всего файла в окружение).
+function Get-DotEnvValue {
+    param([string]$Name, [string]$Default = '')
+
+    $envFile = Join-Path $ProjectRoot '.env'
+    if (-not (Test-Path $envFile)) { return $Default }
+
+    foreach ($line in Get-Content $envFile -ErrorAction SilentlyContinue) {
+        if ($line -match '^\s*#') { continue }
+        if ($line -match "^\s*$([regex]::Escape($Name))\s*=\s*(.*)$") {
+            return $matches[1].Trim().Trim('"').Trim("'")
+        }
+    }
+    return $Default
+}
+
 function Initialize-RuntimeDir {
     New-Item -ItemType Directory -Path $RuntimeDir -Force | Out-Null
     return $RuntimeDir
@@ -178,6 +194,7 @@ function Initialize-RuntimeDir {
 function Get-PidFilePath  { param([string]$Name) return (Join-Path $RuntimeDir "$Name.pid") }
 function Get-LogFilePath  { param([string]$Name) return (Join-Path $RuntimeDir "$Name.log") }
 function Get-TunnelUrlFile { return (Join-Path $RuntimeDir 'backend-url.txt') }
+function Get-TunnelProviderFile { return (Join-Path $RuntimeDir 'tunnel-provider.txt') }
 
 function Save-Pid {
     param([string]$Name, [int]$ProcessId)
@@ -221,9 +238,13 @@ function Stop-ProcessByName {
 
     $pidValue = $proc.Id
     Write-Info "Останавливаем $Name (PID $pidValue)…"
+    # taskkill без /F на консольных приложениях не работает: они не
+    # обрабатывают WM_CLOSE. Поэтому сначала короткая пауза на
+    # корректное завершение, затем принудительное завершение вместе
+    # с дочерними процессами (/T) — так не остаётся «зависших» Chrome.
     try { taskkill /PID $pidValue /T 2>&1 | Out-Null } catch { }
 
-    $deadline = (Get-Date).AddSeconds(10)
+    $deadline = (Get-Date).AddSeconds(5)
     while ((Get-Date) -lt $deadline) {
         if (-not (Get-Process -Id $pidValue -ErrorAction SilentlyContinue)) {
             Write-Ok "$Name остановлен"
@@ -242,6 +263,18 @@ function Stop-ProcessByName {
 
 # --- Проверки доступности ----------------------------------------------
 
+# Проверяет, что имя хоста резолвится в DNS.
+function Test-DnsResolve {
+    param([string]$HostName)
+    if (-not $HostName) { return $false }
+    try {
+        $null = [System.Net.Dns]::GetHostAddresses($HostName)
+        return $true
+    } catch {
+        return $false
+    }
+}
+
 # Ждёт ответа /health от локального Backend.
 function Wait-ForHealth {
     param([int]$TimeoutSeconds = 60, [string]$Url = $BackendUrl)
@@ -257,15 +290,15 @@ function Wait-ForHealth {
     return $false
 }
 
-# Ждёт появления HTTPS-адреса Quick Tunnel в журнале cloudflared.
+# Ждёт появления HTTPS-адреса в журнале туннеля.
 function Wait-ForTunnelUrl {
-    param([int]$TimeoutSeconds = 90)
+    param([int]$TimeoutSeconds = 90, [string[]]$LogNames = @('tunnel', 'tunnel-err'))
 
     $pattern = 'https://[a-zA-Z0-9\-]+\.trycloudflare\.com'
     $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
 
     while ((Get-Date) -lt $deadline) {
-        foreach ($name in @('tunnel', 'tunnel-err')) {
+        foreach ($name in $LogNames) {
             $logPath = Get-LogFilePath $name
             if (-not (Test-Path $logPath)) { continue }
             $text = Get-Content -Path $logPath -Raw -ErrorAction SilentlyContinue
@@ -288,3 +321,135 @@ function Test-HealthUrl {
         return $false
     }
 }
+
+# Ждёт, пока туннель станет доступен снаружи: сначала DNS, потом /health.
+function Wait-ForTunnelReady {
+    param([string]$Url, [int]$TimeoutSeconds = 60)
+
+    $hostName = ($Url -replace '^https?://', '') -replace '/.*$', ''
+    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+
+    while ((Get-Date) -lt $deadline) {
+        if ((Test-DnsResolve -HostName $hostName) -and (Test-HealthUrl -Url $Url)) {
+            return $true
+        }
+        Start-Sleep -Seconds 2
+    }
+    return $false
+}
+
+# --- Туннели ------------------------------------------------------------
+
+#: Провайдеры туннелей в порядке перебора.
+#: cloudflare — Cloudflare Quick Tunnel (основной вариант).
+#: localhost-run и serveo — SSH-туннели через встроенный в Windows OpenSSH
+#: (регистрация не нужна). Нужны там, где соединение с ребром Cloudflare
+#: обрывается: это наблюдается в части сетей.
+function Get-TunnelProviders {
+    $configured = (Get-DotEnvValue -Name 'TUNNEL_PROVIDER' -Default '').ToLower()
+    if (-not $configured) { $configured = $env:TUNNEL_PROVIDER }
+
+    $cloudflare = @{
+        Name = 'cloudflare'
+        Kind = 'cloudflare'
+    }
+    $localhostRun = @{
+        Name = 'localhost-run'
+        Kind = 'ssh'
+        Args = @('-o', 'StrictHostKeyChecking=no', '-o', 'ServerAliveInterval=30',
+                '-R', '80:127.0.0.1:8000', 'nokey@localhost.run')
+        Pattern = 'https://[a-zA-Z0-9\-]+\.app\.lhr\.life'
+    }
+    $serveo = @{
+        Name = 'serveo'
+        Kind = 'ssh'
+        Args = @('-o', 'StrictHostKeyChecking=no', '-o', 'ServerAliveInterval=30',
+                '-R', '80:127.0.0.1:8000', 'serveo.net')
+        Pattern = 'https://[a-zA-Z0-9\-]+\.serveousercontent\.com|https://[a-zA-Z0-9\-]+\.serveo\.net'
+    }
+
+    switch ($configured) {
+        'cloudflare' { return @($cloudflare) }
+        'localhost' { return @($localhostRun) }
+        'localhost-run' { return @($localhostRun) }
+        'serveo' { return @($serveo) }
+        default { return @($cloudflare, $localhostRun, $serveo) }
+    }
+}
+
+# Запускает Cloudflare Quick Tunnel. Возвращает адрес или $null.
+function Start-CloudflareTunnel {
+    param([string]$CloudflaredPath, [int]$TimeoutSeconds = 60)
+
+    if (-not $CloudflaredPath) { return $null }
+
+    $tunnelOut = Get-LogFilePath 'tunnel'
+    $tunnelErr = Get-LogFilePath 'tunnel-err'
+
+    # QUIC (UDP) в части сетей не проходит — используем HTTP/2 поверх TCP.
+    $proc = Start-Process -FilePath $CloudflaredPath `
+        -ArgumentList @('tunnel', '--url', $BackendUrl, '--no-autoupdate', '--protocol', 'http2') `
+        -WorkingDirectory $ProjectRoot `
+        -RedirectStandardOutput $tunnelOut `
+        -RedirectStandardError $tunnelErr `
+        -WindowStyle Hidden `
+        -PassThru
+
+    Save-Pid 'tunnel' $proc.Id
+    Set-Content -Path (Get-TunnelProviderFile) -Value 'cloudflare' -Encoding ascii
+
+    $url = Wait-ForTunnelUrl -TimeoutSeconds $TimeoutSeconds
+    if (-not $url) { return $null }
+
+    # Cloudflare может напечатать адрес раньше, чем туннель реально зарегистрирован.
+    if (-not (Wait-ForTunnelReady -Url $url -TimeoutSeconds 25)) {
+        return $null
+    }
+    return $url
+}
+
+# Запускает SSH-туннель через указанного провайдера.
+function Start-SshTunnel {
+    param([hashtable]$Provider, [int]$TimeoutSeconds = 90)
+
+    $ssh = Join-Path $env:WINDIR 'System32\OpenSSH\ssh.exe'
+    if (-not (Test-Path $ssh)) {
+        Write-Warn 'OpenSSH-клиент не найден — SSH-туннель недоступен.'
+        return $null
+    }
+
+    $outLog = Get-LogFilePath ("ssh-" + $Provider.Name)
+    $errLog = Get-LogFilePath ("ssh-" + $Provider.Name + "-err")
+
+    # Адрес указываем явно как 127.0.0.1: иначе клиент может выбрать IPv6
+    # (::1), где Backend не слушает, и соединение будет отклонено.
+    $proc = Start-Process -FilePath $ssh `
+        -ArgumentList $Provider.Args `
+        -WorkingDirectory $ProjectRoot `
+        -RedirectStandardOutput $outLog `
+        -RedirectStandardError $errLog `
+        -WindowStyle Hidden `
+        -PassThru
+
+    Save-Pid 'tunnel' $proc.Id
+    Set-Content -Path (Get-TunnelProviderFile) -Value $Provider.Name -Encoding ascii
+
+    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+    while ((Get-Date) -lt $deadline) {
+        $text = Get-Content -Path $outLog -Raw -ErrorAction SilentlyContinue
+        if ($text) {
+            $match = [regex]::Match($text, $Provider.Pattern)
+            if ($match.Success) {
+                $url = $match.Value
+                if (Wait-ForTunnelReady -Url $url -TimeoutSeconds 25) { return $url }
+                Write-Warn "Адрес $url не отвечает — пробуем следующий провайдер."
+                return $null
+            }
+        }
+        Start-Sleep -Milliseconds 700
+    }
+
+    Write-Warn "Провайдер $($Provider.Name) не выдал адрес за $TimeoutSeconds с."
+    return $null
+}
+

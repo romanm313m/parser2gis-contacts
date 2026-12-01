@@ -278,9 +278,13 @@
       return request('/api/jobs/' + encodeURIComponent(id));
     },
 
-    /** Адрес файла выгрузки. */
-    downloadUrl: function (id) {
-      return buildUrl('/api/jobs/' + encodeURIComponent(id) + '/download');
+    /** Адрес файла выгрузки (формат можно переопределить). */
+    downloadUrl: function (id, format) {
+      var url = buildUrl('/api/jobs/' + encodeURIComponent(id) + '/download');
+      if (format) {
+        url += '?format=' + encodeURIComponent(String(format).toLowerCase());
+      }
+      return url;
     },
 
     checkHealth: checkHealth,

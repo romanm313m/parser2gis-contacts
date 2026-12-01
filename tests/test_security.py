@@ -1,0 +1,365 @@
+"""Тесты публичного режима: проверка параметров, CORS, лимитов, защиты job_id."""
+
+from __future__ import annotations
+
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from parser2gis_contacts.config import Settings
+from parser2gis_contacts.security import (
+    PublicConfig,
+    RateLimitError,
+    SlidingWindowLimiter,
+    is_valid_job_id,
+    validate_job_payload,
+)
+from parser2gis_contacts.web import create_app
+
+#: Node.js нужен для проверки синтаксиса скриптов фронтенда.
+NODE = shutil.which('node')
+
+#: Корень проекта.
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+
+
+@pytest.fixture()
+def security() -> PublicConfig:
+    """Настройки публичного режима для тестов."""
+    return PublicConfig(
+        allowed_origins=('https://romanm313m.github.io', 'http://localhost:8000'),
+        rate_limit_requests=1000,
+        rate_limit_window=60.0,
+        create_limit_requests=1000,
+        create_limit_window=60.0,
+        max_request_bytes=2048,
+        max_records_limit=500,
+        job_ttl_seconds=3600,
+        max_active_jobs=1,
+        max_jobs_total=10,
+    )
+
+
+@pytest.fixture()
+def app(tmp_path: Path, security: PublicConfig):
+    """Приложение в публичном режиме."""
+    settings = Settings()
+    settings.output_dir = tmp_path
+    settings.transport = 'http'
+    settings.secret_key = 'test-key'
+    return create_app(settings, security=security)
+
+
+@pytest.fixture()
+def client(app):
+    """Тестовый клиент Flask."""
+    return app.test_client()
+
+
+# --- Проверка параметров ------------------------------------------------
+
+def test_validate_accepts_normal_payload(security):
+    """Обычные параметры принимаются."""
+    result = validate_job_payload({
+        'city': 'Москва', 'query': 'кофейня', 'max_records': 25,
+    }, security)
+    assert result['city'] == 'Москва'
+    assert result['query'] == 'кофейня'
+    assert result['max_records'] == 25
+    assert result['file_format'] == 'json'
+
+
+def test_validate_rejects_unknown_field(security):
+    """Неизвестные параметры не принимаются."""
+    with pytest.raises(Exception) as exc:
+        validate_job_payload({'city': 'Москва', 'query': 'x', 'cmd': 'rm'}, security)
+    assert 'cmd' in str(exc.value)
+
+
+def test_validate_rejects_missing_city(security):
+    """Без города задача не создаётся."""
+    with pytest.raises(Exception):
+        validate_job_payload({'query': 'кофейня'}, security)
+
+
+def test_validate_rejects_long_query(security):
+    """Слишком длинный запрос отклоняется."""
+    with pytest.raises(Exception):
+        validate_job_payload({'city': 'Москва', 'query': 'x' * 5000}, security)
+
+
+def test_validate_rejects_bad_format(security):
+    """Неизвестный формат выгрузки отклоняется."""
+    with pytest.raises(Exception):
+        validate_job_payload({'city': 'Москва', 'query': 'x',
+                              'file_format': 'exe'}, security)
+
+
+def test_validate_rejects_bad_transport(security):
+    """Неизвестный транспорт отклоняется."""
+    with pytest.raises(Exception):
+        validate_job_payload({'city': 'Москва', 'query': 'x',
+                              'transport': 'telnet'}, security)
+
+
+def test_validate_rejects_too_many_records(security):
+    """Запрос больше лимита записей отклоняется."""
+    with pytest.raises(Exception):
+        validate_job_payload({'city': 'Москва', 'query': 'x',
+                              'max_records': 100000}, security)
+
+
+def test_validate_rejects_non_object_body(security):
+    """Тело запроса должно быть объектом."""
+    with pytest.raises(Exception):
+        validate_job_payload(['Москва'], security)
+
+
+# --- Идентификатор задачи -----------------------------------------------
+
+def test_job_id_format():
+    """Идентификатор задачи имеет строгий формат."""
+    assert is_valid_job_id('job-1796117971-2')
+    assert not is_valid_job_id('job-1')
+    assert not is_valid_job_id('../../etc/passwd')
+    assert not is_valid_job_id('')
+    assert not is_valid_job_id('job-1-1 OR 1=1')
+
+
+# --- CORS ----------------------------------------------------------------
+
+def test_cors_headers_only_for_allowed_origin(security):
+    """CORS-заголовки ставятся только для разрешённого Origin."""
+    assert security.is_origin_allowed('https://romanm313m.github.io')
+    assert not security.is_origin_allowed('https://evil.example.com')
+
+    headers = security.cors_headers('https://romanm313m.github.io')
+    assert headers['Access-Control-Allow-Origin'] == 'https://romanm313m.github.io'
+
+    assert security.cors_headers('https://evil.example.com') == {}
+
+
+def test_wildcard_origin_matches_only_host(security):
+    """Шаблон Origin работает только по имени хоста."""
+    config = PublicConfig(allowed_origins=('https://*.github.io',))
+    assert config.is_origin_allowed('https://romanm313m.github.io')
+    assert not config.is_origin_allowed('http://romanm313m.github.io')
+    assert not config.is_origin_allowed('https://romanm313m.github.io.evil.com')
+
+
+def test_response_has_cors_header_for_allowed_origin(client):
+    """Ответ содержит CORS-заголовок для разрешённого Origin."""
+    response = client.get('/health', headers={'Origin': 'https://romanm313m.github.io'})
+    assert response.headers.get('Access-Control-Allow-Origin') == \
+        'https://romanm313m.github.io'
+
+
+def test_response_has_no_cors_header_for_foreign_origin(client):
+    """Ответ без CORS-заголовка для чужого Origin."""
+    response = client.get('/health', headers={'Origin': 'https://evil.example.com'})
+    assert 'Access-Control-Allow-Origin' not in response.headers
+
+
+def test_preflight_request_is_allowed(client):
+    """Предзапрос браузера обрабатывается."""
+    response = client.options('/api/jobs',
+                              headers={'Origin': 'https://romanm313m.github.io',
+                                       'Access-Control-Request-Method': 'POST'})
+    assert response.status_code in (200, 204)
+    assert response.headers.get('Access-Control-Allow-Origin') == \
+        'https://romanm313m.github.io'
+
+
+# --- Лимиты --------------------------------------------------------------
+
+def test_rate_limiter_blocks_after_limit():
+    """Ограничитель пропускает запросы до лимита и блокирует дальше."""
+    limiter = SlidingWindowLimiter(limit=3, window=60)
+    for _ in range(3):
+        allowed, _ = limiter.check('client')
+        assert allowed
+    allowed, retry_after = limiter.check('client')
+    assert not allowed
+    assert retry_after >= 1
+
+
+def test_rate_limiter_is_per_client():
+    """Ограничения считаются для каждого клиента отдельно."""
+    limiter = SlidingWindowLimiter(limit=1, window=60)
+    assert limiter.check('a')[0]
+    assert not limiter.check('a')[0]
+    assert limiter.check('b')[0]
+
+
+def test_too_large_body_is_rejected(client):
+    """Слишком большое тело запроса отклоняется."""
+    response = client.post('/api/jobs', json={'city': 'Москва',
+                                              'query': 'x' * 5000})
+    assert response.status_code == 413
+
+
+# --- Эндпоинты -----------------------------------------------------------
+
+def test_health_reports_public_mode(client):
+    """/health сообщает, что Backend работает в публичном режиме."""
+    body = client.get('/health').get_json()
+    assert body['status'] == 'ok'
+    assert body['mode'] == 'public'
+    assert body['max_active_jobs'] == 1
+
+
+def test_create_job_rejects_bad_payload(client):
+    """Некорректные параметры дают 400 с понятным сообщением."""
+    response = client.post('/api/jobs', json={'city': 'Москва', 'query': 'x',
+                                              'unknown': 1})
+    assert response.status_code == 400
+    assert 'error' in response.get_json()
+
+
+def test_create_job_rejects_missing_fields(client):
+    """Без обязательных полей задача не создаётся."""
+    assert client.post('/api/jobs', json={'query': 'кофейня'}).status_code == 400
+
+
+def test_malformed_job_id_returns_404(client):
+    """Некорректный идентификатор задачи даёт 404."""
+    assert client.get('/api/jobs/..%2F..%2Fetc').status_code == 404
+    assert client.get('/api/jobs/not-a-job-id').status_code == 404
+    assert client.get('/api/jobs/nonexistent').status_code == 404
+
+
+def test_download_of_malformed_job_id_returns_404(client):
+    """Скачивание по некорректному идентификатору даёт 404."""
+    assert client.get('/api/jobs/xx/download').status_code == 404
+
+
+def test_create_job_and_poll_still_works(client):
+    """Создание задачи и опрос статуса работают в публичном режиме."""
+    response = client.post('/api/jobs', json={
+        'city': 'Город Которого Нет 999',
+        'query': 'кофейня',
+        'max_records': 1,
+        'transport': 'http',
+    })
+    assert response.status_code == 202
+
+    job_id = response.get_json()['id']
+    assert is_valid_job_id(job_id)
+
+    import time
+    for _ in range(100):
+        status = client.get(f'/api/jobs/{job_id}').get_json()
+        if status['status'] not in ('pending', 'running'):
+            break
+        time.sleep(0.2)
+
+    assert status['status'] == 'error'
+    assert 'не найден' in status['error']
+
+
+def test_rate_limit_returns_429(tmp_path):
+    """При превышении лимита запросов возвращается 429."""
+    config = PublicConfig(
+        allowed_origins=('https://romanm313m.github.io',),
+        rate_limit_requests=5,
+        rate_limit_window=60.0,
+        create_limit_requests=5,
+        create_limit_window=60.0,
+    )
+    settings = Settings()
+    settings.output_dir = tmp_path
+    app = create_app(settings, security=config)
+    client = app.test_client()
+
+    last = None
+    for _ in range(30):
+        last = client.get('/api/cities')
+        if last.status_code == 429:
+            break
+    assert last.status_code == 429
+    assert 'Retry-After' in last.headers
+
+
+def test_error_response_has_no_traceback(client):
+    """В ответе на ошибку нет traceback и системных путей."""
+    response = client.post('/api/jobs', json={'city': 'Москва', 'query': 'x',
+                                              'max_records': -5})
+    assert response.status_code == 400
+    text = response.get_data(as_text=True)
+    assert 'Traceback' not in text
+    assert 'File "' not in text
+
+
+def test_download_format_can_be_overridden(app, client):
+    """Формат выгрузки переопределяется параметром ``format``."""
+    from parser2gis_contacts import web as web_module
+    from parser2gis_contacts.models import ContactRecord
+
+    record = ContactRecord(name='Тест', address='Казань', phones=['+7-900-000-00-00'],
+                            website='https://example.com')
+
+    def fake_run(job, settings):
+        job.status = 'done'
+        job.records = [record]
+
+    original = web_module._run_job
+    web_module._run_job = fake_run
+    try:
+        job_id = client.post('/api/jobs', json={
+            'city': 'Казань', 'query': 'кофейня', 'transport': 'http'}).get_json()['id']
+
+        import time
+        for _ in range(50):
+            status = client.get(f'/api/jobs/{job_id}').get_json()
+            if status['status'] not in ('pending', 'running'):
+                break
+            time.sleep(0.1)
+
+        as_json = client.get(f'/api/jobs/{job_id}/download?format=json')
+        as_csv = client.get(f'/api/jobs/{job_id}/download?format=csv')
+        as_xlsx = client.get(f'/api/jobs/{job_id}/download?format=xlsx')
+        assert as_json.status_code == 200
+        assert as_csv.status_code == 200
+        assert as_xlsx.status_code == 200
+
+        # Форматы действительно разные: CSV — текст, XLSX — zip-контейнер.
+        assert as_csv.data[:1] != b'PK'
+        assert as_xlsx.data[:2] == b'PK'
+        assert b'website' in as_csv.data
+
+        bad = client.get(f'/api/jobs/{job_id}/download?format=exe')
+        assert bad.status_code == 400
+    finally:
+        web_module._run_job = original
+
+
+# --- Фронтенд ------------------------------------------------------------
+
+@pytest.mark.skipif(NODE is None, reason='node не установлен')
+@pytest.mark.parametrize('script', ['js/api.js', 'js/app.js'])
+def test_frontend_script_is_valid_javascript(script):
+    """Скрипты фронтенда — синтаксически валидный JavaScript."""
+    path = PROJECT_ROOT / 'frontend' / script
+    assert path.exists(), 'Нет файла %s' % path
+
+    result = subprocess.run([NODE, '--check', str(path)],
+                            capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+
+
+def test_frontend_has_no_hardcoded_backend_url():
+    """В скриптах фронтенда нет зашитого адреса Backend."""
+    for script in ('api.js', 'app.js'):
+        text = (PROJECT_ROOT / 'frontend' / 'js' / script).read_text(encoding='utf-8')
+        assert 'trycloudflare.com' not in text
+        assert '127.0.0.1:8000' not in text
+
+
+def test_frontend_index_has_connection_block():
+    """В интерфейсе есть поле адреса и кнопка проверки соединения."""
+    html = (PROJECT_ROOT / 'frontend' / 'index.html').read_text(encoding='utf-8')
+    assert 'id="backend-url"' in html
+    assert 'id="check-connection"' in html
+    assert 'id="conn-status"' in html or 'id="conn-text"' in html

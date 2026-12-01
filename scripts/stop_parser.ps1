@@ -1,4 +1,4 @@
-# Остановка Parser2GIS Contacts: Backend и Cloudflare Quick Tunnel.
+﻿# Остановка Parser2GIS Contacts: Backend и Cloudflare Quick Tunnel.
 #
 #     powershell -NoProfile -ExecutionPolicy Bypass -File scripts\stop_parser.ps1
 

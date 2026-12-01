@@ -1,4 +1,4 @@
-# Запуск Parser2GIS Contacts: локальный Backend + Cloudflare Quick Tunnel.
+﻿# Запуск Parser2GIS Contacts: локальный Backend + Cloudflare Quick Tunnel.
 #
 # Порядок:
 #   1. проверка Python и зависимостей;
@@ -114,16 +114,9 @@ if (-not $healthy) {
 }
 Write-Ok "Backend отвечает: $BackendUrl/health"
 
-# --- 6. Quick Tunnel ----------------------------------------------------
+# --- 6. Публичный туннель ------------------------------------------------
 
-Write-Step '6/8. Cloudflare Quick Tunnel'
-
-if ($KeepTunnel) {
-    $existing = Get-LiveProcess 'tunnel'
-    if ($existing) {
-        Write-Ok "Туннель уже запущен (PID $($existing.Id)) — не перезапускаем"
-    }
-}
+Write-Step '6/8. Публичный туннель'
 
 $existingTunnel = Get-LiveProcess 'tunnel'
 if ($existingTunnel -and -not $KeepTunnel) {
@@ -132,55 +125,52 @@ if ($existingTunnel -and -not $KeepTunnel) {
     $existingTunnel = $null
 }
 
-if (-not $existingTunnel) {
-    $tunnelOut = Get-LogFilePath 'tunnel'
-    $tunnelErr = Get-LogFilePath 'tunnel-err'
-
-    $tunnel = Start-Process -FilePath $cloudflared `
-        -ArgumentList @('tunnel', '--url', $BackendUrl, '--no-autoupdate') `
-        -WorkingDirectory $ProjectRoot `
-        -RedirectStandardOutput $tunnelOut `
-        -RedirectStandardError $tunnelErr `
-        -WindowStyle Hidden `
-        -PassThru
-
-    Save-Pid 'tunnel' $tunnel.Id
-    Write-Ok "cloudflared запущен (PID $($tunnel.Id))"
-
-    $tunnelUrl = Wait-ForTunnelUrl -TimeoutSeconds $TunnelTimeout
-    if (-not $tunnelUrl) {
-        throw ('Не удалось получить HTTPS-адрес туннеля. Журнал: ' + $tunnelErr)
+if ($existingTunnel) {
+    $urlFile = Get-TunnelUrlFile
+    if (-not (Test-Path $urlFile)) {
+        throw 'Туннель запущен, но его адрес не сохранён. Остановите туннель и запустите заново.'
     }
+    $tunnelUrl = (Get-Content $urlFile -Raw).Trim()
+    Write-Ok "Туннель уже запущен: $tunnelUrl"
 } else {
     $tunnelUrl = $null
-    foreach ($name in @('tunnel', 'tunnel-err')) {
-        $logPath = Get-LogFilePath $name
-        if (Test-Path $logPath) {
-            $text = Get-Content -Path $logPath -Raw -ErrorAction SilentlyContinue
-            if ($text) {
-                $match = [regex]::Match($text, 'https://[a-zA-Z0-9\-]+\.trycloudflare\.com')
-                if ($match.Success) { $tunnelUrl = $match.Value; break }
+    $tunnelProvider = ''
+    $providers = Get-TunnelProviders
+    $attemptsPerProvider = 2
+
+    for ($attempt = 1; $attempt -le $attemptsPerProvider -and -not $tunnelUrl; $attempt++) {
+        foreach ($provider in $providers) {
+            if ($provider.Kind -eq 'cloudflare') {
+                Write-Info "Пробуем Cloudflare Quick Tunnel (попытка $attempt)…"
+                $tunnelUrl = Start-CloudflareTunnel -CloudflaredPath $cloudflared -TimeoutSeconds 45
+            } else {
+                Write-Info "Пробуем SSH-туннель «$($provider.Name)» (попытка $attempt)…"
+                $tunnelUrl = Start-SshTunnel -Provider $provider -TimeoutSeconds 75
             }
+
+            if ($tunnelUrl) {
+                $tunnelProvider = $provider.Name
+                Write-Ok "Туннель ($tunnelProvider): $tunnelUrl"
+                break
+            }
+
+            Write-Warn "Провайдер «$($provider.Name)» не дал рабочий туннель."
+            Stop-ProcessByName 'tunnel' | Out-Null
         }
     }
-    if (-not $tunnelUrl) { throw 'Туннель запущен, но адрес в журнале не найден.' }
+
+    if (-not $tunnelUrl) {
+        throw 'Не удалось поднять публичный туннель ни одним из провайдеров.'
+    }
 }
 
 Set-Content -Path (Get-TunnelUrlFile) -Value $tunnelUrl -Encoding ascii
-Write-Ok "Адрес туннеля: $tunnelUrl"
 
-# --- 7. Проверка через туннель -----------------------------------------
+# --- 7. Проверка через туннель -------------------------------------------
 
 Write-Step '7/8. Проверка доступности через туннель'
 
-$tunnelHealthy = $false
-$deadline = (Get-Date).AddSeconds(30)
-while ((Get-Date) -lt $deadline) {
-    if (Test-HealthUrl -Url $tunnelUrl) { $tunnelHealthy = $true; break }
-    Start-Sleep -Seconds 1
-}
-
-if (-not $tunnelHealthy) {
+if (-not (Wait-ForTunnelReady -Url $tunnelUrl -TimeoutSeconds 45)) {
     throw "Через туннель $tunnelUrl Backend не отвечает."
 }
 Write-Ok "Туннель работает: $tunnelUrl/health"
@@ -188,6 +178,9 @@ Write-Ok "Туннель работает: $tunnelUrl/health"
 # --- 8. Инструкция ------------------------------------------------------
 
 $pagesUrl = $env:PAGES_URL
+if (-not $pagesUrl) {
+    $pagesUrl = Get-DotEnvValue -Name 'PAGES_URL' -Default ''
+}
 if (-not $pagesUrl) {
     $pagesFile = Join-Path $RuntimeDir 'pages-url.txt'
     if (Test-Path $pagesFile) { $pagesUrl = (Get-Content $pagesFile -Raw).Trim() }
