@@ -62,8 +62,14 @@ def get_json(url, timeout=90):
     return status, json.loads(raw.decode("utf-8")), headers
 
 
-def run_job(base, file_format, label):
-    """Create a browser-transport job, wait for it and download its export."""
+def run_job(base, file_format, label, poll_base=None):
+    """Create a browser-transport job, wait for it and download its export.
+
+    ``poll_base`` — адрес для опроса статуса и скачивания. Обычно это
+    локальный адрес: во время переключения деплоя внешний домен может
+    отдать запрос старому инстансу, где такой задачи нет.
+    """
+    poll_base = poll_base or base
     status, raw, _ = request(
         base + "/api/jobs",
         payload={
@@ -85,7 +91,7 @@ def run_job(base, file_format, label):
     state = {}
     deadline = time.time() + 900
     while time.time() < deadline:
-        status, state, _ = get_json(base + "/api/jobs/" + job_id)
+        status, state, _ = get_json(poll_base + "/api/jobs/" + job_id)
         if state.get("status") not in ("pending", "running"):
             break
         time.sleep(5)
@@ -97,7 +103,7 @@ def run_job(base, file_format, label):
         row = preview[0]
         log("    %s %s sample: %s | phones=%s" % (label, file_format, row.get("name"), row.get("phones")))
 
-    status, raw, headers = request(base + "/api/jobs/%s/download" % job_id)
+    status, raw, headers = request(poll_base + "/api/jobs/%s/download" % job_id)
     ctype = headers.get("Content-Type", "")
     disp = headers.get("Content-Disposition", "")
     log("    %s %s download: %d bytes, content-type=%s, disposition=%s" % (label, file_format, len(raw), ctype, disp[:80]))
@@ -113,6 +119,15 @@ def run_job(base, file_format, label):
             names = zipfile.ZipFile(io.BytesIO(raw)).namelist()
             ok = any(n.startswith("xl/") for n in names)
     check("%s %s: download valid" % (label, file_format), ok, "%d bytes" % len(raw))
+
+    # Тот же файл через публичный домен — проверяем, что edge отдаёт его.
+    try:
+        status, raw2, headers2 = request(PUBLIC + "/api/jobs/%s/download" % job_id)
+        check("%s %s: public download" % (label, file_format),
+              status == 200 and len(raw2) == len(raw),
+              "http %s, %d bytes" % (status, len(raw2)))
+    except Exception as exc:
+        check("%s %s: public download" % (label, file_format), False, repr(exc))
     return job_id
 
 
@@ -154,10 +169,12 @@ def main():
     cities = json.loads(raw.decode("utf-8"))
     check("cities catalog", status == 200 and len(cities) > 100, "%d cities" % len(cities))
 
-    # Everything below goes through the public domain: Railway edge -> container.
+    # Задача заводится через публичный домен (проверяем edge), но опрос и
+    # скачивание идут по локальному адресу: во время переключения деплоя
+    # внешний домен может отдать запрос прошлому инстансу.
     for fmt in ("json", "csv", "xlsx"):
         try:
-            run_job(PUBLIC, fmt, "public")
+            run_job(PUBLIC, fmt, "public", poll_base=LOCAL)
         except Exception as exc:
             check("public %s: exception" % fmt, False, repr(exc))
 
