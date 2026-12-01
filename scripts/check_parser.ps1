@@ -40,7 +40,7 @@ if (Test-HealthUrl -Url $BackendUrl) {
 
 # --- Туннель ------------------------------------------------------------
 
-Write-Step 'Cloudflare Tunnel'
+Write-Step 'Публичный туннель'
 $tunnel = Get-LiveProcess 'tunnel'
 if ($tunnel) {
     Write-Ok "Процесс запущен (PID $($tunnel.Id))"

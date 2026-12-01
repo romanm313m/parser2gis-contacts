@@ -149,12 +149,22 @@ TUNNEL_PROVIDER=localhost-run  # только запасной
 powershell -File scripts\install_autostart.ps1
 ```
 
-Создаётся задача Планировщика Windows «Parser2GIS Contacts» (при входе
-в систему). Удалить:
+Создаётся ярлык в папке автозагрузки — Backend и туннель поднимаются
+при каждом входе в систему. Права администратора не нужны.
+
+Вариант с задачей Планировщика Windows (нужны права администратора):
+
+```powershell
+powershell -File scripts\install_autostart.ps1 -ScheduledTask
+```
+
+Убрать автозапуск:
 
 ```powershell
 powershell -File scripts\install_autostart.ps1 -Uninstall
 ```
+
+Журнал автозапуска: `runtime/autostart.log`.
 
 ---
 
