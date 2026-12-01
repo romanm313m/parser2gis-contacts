@@ -365,6 +365,27 @@ def test_frontend_index_has_connection_block():
     assert 'id="conn-status"' in html or 'id="conn-text"' in html
 
 
+# --- Имя файла выгрузки -------------------------------------------------
+
+def test_safe_component_keeps_cyrillic():
+    """Кириллица в названии города сохраняется в имени файла."""
+    from parser2gis_contacts.web import _safe_component
+
+    assert _safe_component('Москва') == 'Москва'
+    assert _safe_component('Санкт-Петербург') == 'Санкт-Петербург'
+
+
+def test_safe_component_strips_path_traversal():
+    """Из названия города нельзя выбраться из каталога."""
+    from parser2gis_contacts.web import _safe_component
+
+    assert '/' not in _safe_component('../../etc/passwd')
+    assert '..' not in _safe_component('../../etc/passwd')
+    assert _safe_component('../../etc/passwd') == 'etcpasswd'
+    assert _safe_component('') == 'unknown'
+    assert _safe_component('///') == 'unknown'
+
+
 # --- Общая очередь задач ------------------------------------------------
 
 def test_active_job_gate_allows_one_at_a_time():

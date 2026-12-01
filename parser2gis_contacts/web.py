@@ -564,8 +564,9 @@ def _safe_component(value: str, fallback: str = 'unknown') -> str:
     """Готовит строку к использованию как часть имени файла.
 
     Имя города приходит от пользователя, поэтому в путь к файлу оно
-    попадать не должно: убираются разделители пути, служебные символы
-    и всё, что длиннее 64 символов.
+    попадать не должно: убираются разделители пути и служебные символы.
+    Буквы сохраняются, в том числе кириллица, — имя файла остаётся
+    читаемым (``2gis_Москва_job-1.json``).
 
     Args:
         value: Исходная строка.
@@ -574,9 +575,15 @@ def _safe_component(value: str, fallback: str = 'unknown') -> str:
     Returns:
         Безопасный компонент имени файла.
     """
-    cleaned = re.sub(r'[^A-Za-z0-9._-]+', '_', (value or '').strip())
+    cleaned = ''.join(
+        ch for ch in (value or '')
+        if ch.isalnum() or ch in '._-'
+    )
+    # Подряд идущие точки могли бы образовать «..» — обход каталога.
+    while '..' in cleaned:
+        cleaned = cleaned.replace('..', '.')
     cleaned = cleaned.strip('._-')
-    return (cleaned[:64] or fallback)
+    return cleaned[:64] or fallback
 
 
 def _public_error_text(exc: BaseException) -> str:
