@@ -19,12 +19,22 @@ from urllib.parse import quote
 
 from flask import Flask, Response, jsonify, render_template_string, request
 
+from . import __version__
 from .catalog import find_city, find_rubric, list_cities, list_rubrics
 from .config import Settings
 from .exporters import export_records
 from .logging_setup import setup_logging
 from .models import ContactRecord
 from .scraper import Scraper
+from .security import (
+    ClientKeyResolver,
+    PublicConfig,
+    RateLimitError,
+    SlidingWindowLimiter,
+    ValidationError,
+    is_valid_job_id,
+    validate_job_payload,
+)
 
 logger = logging.getLogger('parser2gis-contacts')
 
@@ -112,14 +122,62 @@ class Job:
 _BROWSER_SLOT = threading.BoundedSemaphore(1)
 
 
-class JobManager:
-    """Простое хранилище задач в памяти процесса."""
+class ActiveJobGate:
+    """Ограничивает число одновременно выполняющихся задач сбора.
 
-    def __init__(self, max_jobs: int = 20) -> None:
+    В публичном режиме Backend обслуживает нескольких сотрудников, и все
+    они пользуются общей очередью. Сбор при этом идёт по одному: пока
+    задача выполняется, остальные ждут (статус ``pending``), а не падают
+    и не запускают второй Chrome.
+
+    Реализация на ``Condition`` вместо семафора — лимит можно изменить
+    на лету, уже ждущие задачи при этом не теряются.
+    """
+
+    def __init__(self, limit: int = 1) -> None:
+        self._limit = max(1, int(limit))
+        self._active = 0
+        self._condition = threading.Condition()
+
+    def set_limit(self, limit: int) -> None:
+        """Меняет максимальное число одновременных задач."""
+        with self._condition:
+            self._limit = max(1, int(limit))
+            self._condition.notify_all()
+
+    def acquire(self) -> None:
+        """Занимает слот, дожидаясь освобождения."""
+        with self._condition:
+            while self._active >= self._limit:
+                self._condition.wait()
+            self._active += 1
+
+    def release(self) -> None:
+        """Освобождает слот."""
+        with self._condition:
+            if self._active > 0:
+                self._active -= 1
+            self._condition.notify()
+
+
+#: Единственная активная задача сбора на весь процесс.
+_ACTIVE_JOB_GATE = ActiveJobGate(1)
+
+
+class JobManager:
+    """Простое хранилище задач в памяти процесса.
+
+    Задачи не хранятся вечно: результаты старше ``ttl_seconds`` удаляются
+    фоновым потоком, поэтому память процесса не растёт, а устаревшие
+    выгрузки не остаются на диске дольше положенного.
+    """
+
+    def __init__(self, max_jobs: int = 20, ttl_seconds: int = 6 * 3600) -> None:
         self._jobs: dict[str, Job] = {}
         self._lock = threading.Lock()
         self._counter = 0
         self._max_jobs = max_jobs
+        self._ttl_seconds = ttl_seconds
 
     def create(self, **kwargs: Any) -> Job:
         """Создаёт новую задачу."""
@@ -146,6 +204,38 @@ class JobManager:
         with self._lock:
             return sorted(self._jobs.values(), key=lambda j: j.created_at, reverse=True)
 
+    def active_count(self) -> int:
+        """Возвращает число задач в работе."""
+        with self._lock:
+            return sum(1 for job in self._jobs.values()
+                       if job.status in ('pending', 'running'))
+
+    def cleanup_expired(self, now: float | None = None) -> list[str]:
+        """Удаляет задачи, результаты которых устарели.
+
+        Args:
+            now: Текущее время (в секундах ``time.time()``).
+
+        Returns:
+            Список удалённых идентификаторов задач.
+        """
+        if self._ttl_seconds <= 0:
+            return []
+        now = time.time() if now is None else now
+        removed: list[str] = []
+        with self._lock:
+            for job_id, job in list(self._jobs.items()):
+                if job.status in ('pending', 'running'):
+                    continue
+                try:
+                    created = datetime.fromisoformat(job.created_at).timestamp()
+                except ValueError:
+                    created = now
+                if now - created > self._ttl_seconds:
+                    self._jobs.pop(job_id, None)
+                    removed.append(job_id)
+        return removed
+
 
 def _run_job(job: Job, settings: Settings) -> None:
     """Выполняет задачу в отдельном потоке."""
@@ -164,10 +254,21 @@ def _run_job(job: Job, settings: Settings) -> None:
 
     # Браузерные задачи выполняются по очереди: в контейнере одновременно
     # живёт только один Chrome (см. _BROWSER_SLOT).
+    #
+    # Сначала занимается общий слот (одна активная задача сбора на весь
+    # процесс), и только потом — слот браузера. Обратный порядок дал бы
+    # взаимоблокировку: задача держит браузер и ждёт общий слот, а
+    # другая — держит общий слот и ждёт браузер.
     needs_browser = job_settings.transport == 'browser'
-    if needs_browser:
-        job.append_log('В очереди: ждём свободный браузер…')
-        _BROWSER_SLOT.acquire()
+    job.append_log('В очереди: ждём свободный слот сбора…')
+    _ACTIVE_JOB_GATE.acquire()
+    try:
+        if needs_browser:
+            job.append_log('В очереди: ждём свободный браузер…')
+            _BROWSER_SLOT.acquire()
+    except Exception:
+        _ACTIVE_JOB_GATE.release()
+        raise
 
     try:
         job.status = 'running'
@@ -198,12 +299,13 @@ def _run_job(job: Job, settings: Settings) -> None:
         job.append_log('Задача завершена. Собрано записей: %d' % len(job.records))
     except Exception as exc:
         job.status = 'error'
-        job.error = str(exc)
-        job.append_log('ОШИБКА: %s' % exc)
+        job.error = _public_error_text(exc)
+        job.append_log('ОШИБКА: %s' % job.error)
         logger.exception('Ошибка выполнения задачи %s', job.id)
     finally:
         if needs_browser:
             _BROWSER_SLOT.release()
+        _ACTIVE_JOB_GATE.release()
         job.finished_at = datetime.now().isoformat(timespec='seconds')
 
 
@@ -458,11 +560,191 @@ function renderTable(rows) {
 """
 
 
-def create_app(settings: Settings | None = None) -> Flask:
+def _safe_component(value: str, fallback: str = 'unknown') -> str:
+    """Готовит строку к использованию как часть имени файла.
+
+    Имя города приходит от пользователя, поэтому в путь к файлу оно
+    попадать не должно: убираются разделители пути, служебные символы
+    и всё, что длиннее 64 символов.
+
+    Args:
+        value: Исходная строка.
+        fallback: Значение, если после очистки ничего не осталось.
+
+    Returns:
+        Безопасный компонент имени файла.
+    """
+    cleaned = re.sub(r'[^A-Za-z0-9._-]+', '_', (value or '').strip())
+    cleaned = cleaned.strip('._-')
+    return (cleaned[:64] or fallback)
+
+
+def _public_error_text(exc: BaseException) -> str:
+    """Готовит текст ошибки для показа пользователю.
+
+    Показывается только короткое сообщение без системных путей и без
+    traceback: подробности остаются в журнале сервера.
+
+    Args:
+        exc: Исключение.
+
+    Returns:
+        Безопасный текст ошибки.
+    """
+    text = str(exc).strip()
+    if not text:
+        return 'Неизвестная ошибка.'
+    text = text.replace(str(Path(__file__).resolve().parent.parent), '')
+    text = ' '.join(text.split())
+    return text[:400]
+
+
+def _cleanup_output_files(output_dir: Path, ttl_seconds: int) -> list[str]:
+    """Удаляет устаревшие файлы выгрузки.
+
+    Args:
+        output_dir: Каталог с результатами.
+        ttl_seconds: Время жизни файла в секундах.
+
+    Returns:
+        Список удалённых файлов.
+    """
+    if ttl_seconds <= 0 or not output_dir.exists():
+        return []
+
+    removed: list[str] = []
+    now = time.time()
+    for path in output_dir.glob('2gis_*_job-*'):
+        if path.suffix.lower() not in ('.json', '.csv', '.xlsx'):
+            continue
+        try:
+            if now - path.stat().st_mtime <= ttl_seconds:
+                continue
+            path.unlink()
+            removed.append(path.name)
+        except OSError as exc:  # pragma: no cover - файл мог быть занят
+            logger.debug('Не удалось удалить устаревший файл %s: %s', path.name, exc)
+    return removed
+
+
+def _install_public_guards(app: Flask, security: PublicConfig,
+                           manager: 'JobManager', settings: Settings) -> None:
+    """Включает защитные механизмы публичного режима.
+
+    Добавляет: точный CORS, ограничение частоты запросов, проверку
+    ``Origin``, единые обработчики ошибок и фоновую очистку старых
+    результатов.
+
+    Args:
+        app: Приложение Flask.
+        security: Настройки публичного режима.
+        manager: Хранилище задач.
+        settings: Настройки приложения.
+    """
+    limiter = SlidingWindowLimiter(security.rate_limit_requests,
+                                   security.rate_limit_window)
+    create_limiter = SlidingWindowLimiter(security.create_limit_requests,
+                                          security.create_limit_window)
+    resolver = ClientKeyResolver()
+    app.config['RATE_LIMITER'] = limiter
+    app.config['CREATE_LIMITER'] = create_limiter
+
+    @app.before_request
+    def _check_request() -> None:
+        """Ограничивает частоту запросов и проверяет Origin."""
+        if request.method == 'OPTIONS':
+            return None
+        # /health должен отвечать всегда: его использует туннель и
+        # владелец для проверки живости Backend.
+        if request.path == '/health':
+            return None
+
+        origin = request.headers.get('Origin')
+        if security.strict_origin and origin and not security.is_origin_allowed(origin):
+            logger.warning('Запрос с неразрешённым Origin отклонён: %s', origin)
+            return jsonify({'error': 'Источник запроса не разрешён.'}), 403
+
+        key = resolver.resolve(request.headers, request.remote_addr)
+
+        if request.path == '/api/jobs' and request.method == 'POST':
+            allowed, retry_after = create_limiter.check(key)
+            if not allowed:
+                raise RateLimitError(retry_after)
+
+        allowed, retry_after = limiter.check(key)
+        if not allowed:
+            raise RateLimitError(retry_after)
+
+        return None
+
+    @app.after_request
+    def _add_cors_headers(response: Response) -> Response:
+        """Добавляет CORS-заголовки для разрешённых Origin."""
+        headers = security.cors_headers(request.headers.get('Origin'))
+        for name, value in headers.items():
+            response.headers.setdefault(name, value)
+        return response
+
+    @app.errorhandler(ValidationError)
+    def _handle_validation_error(error: ValidationError) -> Response:
+        """Некорректные параметры запроса."""
+        return jsonify({'error': str(error)}), 400
+
+    @app.errorhandler(RateLimitError)
+    def _handle_rate_limit(error: RateLimitError) -> Response:
+        """Превышен лимит частоты запросов."""
+        response = jsonify({'error': str(error),
+                            'retry_after': error.retry_after})
+        response.headers['Retry-After'] = str(error.retry_after)
+        return response, 429
+
+    @app.errorhandler(413)
+    def _handle_too_large(error: Exception) -> Response:
+        """Тело запроса слишком велико."""
+        return jsonify({'error': 'Тело запроса слишком велико.'}), 413
+
+    @app.errorhandler(404)
+    def _handle_not_found(error: Exception) -> Response:
+        """Неизвестный адрес."""
+        if request.path.startswith('/api/'):
+            return jsonify({'error': 'Не найдено.'}), 404
+        return jsonify({'error': 'Не найдено.'}), 404
+
+    @app.errorhandler(Exception)
+    def _handle_unexpected(error: Exception) -> Response:
+        """Неожиданная ошибка — без traceback в ответе."""
+        if isinstance(error, (ValidationError, RateLimitError)):
+            raise error
+        logger.exception('Непредвиденная ошибка при обработке запроса')
+        return jsonify({'error': 'Внутренняя ошибка сервера.'}), 500
+
+    def _cleanup_loop() -> None:  # pragma: no cover - фоновый поток
+        """Периодически удаляет устаревшие задачи и файлы выгрузки."""
+        output_dir = Path(settings.output_dir)
+        while True:
+            time.sleep(max(30, security.cleanup_interval_seconds))
+            try:
+                removed = manager.cleanup_expired()
+                if removed:
+                    logger.info('Удалено устаревших задач: %d', len(removed))
+                files = _cleanup_output_files(output_dir, security.job_ttl_seconds)
+                if files:
+                    logger.info('Удалено устаревших файлов выгрузки: %d', len(files))
+            except Exception:
+                logger.exception('Ошибка очистки старых результатов')
+
+    threading.Thread(target=_cleanup_loop, name='p2g-cleanup', daemon=True).start()
+
+
+def create_app(settings: Settings | None = None,
+               security: PublicConfig | None = None) -> Flask:
     """Создаёт Flask-приложение.
 
     Args:
         settings: Настройки приложения.
+        security: Настройки публичного режима. Если не переданы, приложение
+            работает в обычном режиме (как на Railway) — без CORS,
+            ограничений частоты и проверки параметров.
 
     Returns:
         Готовое приложение Flask.
@@ -473,9 +755,21 @@ def create_app(settings: Settings | None = None) -> Flask:
     app = Flask(__name__)
     app.config['SECRET_KEY'] = settings.secret_key
     app.config['SETTINGS'] = settings
+    app.config['SECURITY'] = security
 
-    manager = JobManager()
+    if security is not None:
+        # Тело запроса ограничено — Flask сам отдаёт 413 при превышении.
+        app.config['MAX_CONTENT_LENGTH'] = security.max_request_bytes
+        _ACTIVE_JOB_GATE.set_limit(security.max_active_jobs)
+
+    manager = JobManager(
+        max_jobs=security.max_jobs_total if security else 20,
+        ttl_seconds=security.job_ttl_seconds if security else 6 * 3600,
+    )
     app.config['JOBS'] = manager
+
+    if security is not None:
+        _install_public_guards(app, security, manager, settings)
 
     @app.route('/')
     def index() -> str:
@@ -511,20 +805,37 @@ def create_app(settings: Settings | None = None) -> Flask:
     @app.route('/api/jobs', methods=['POST'])
     def api_create_job() -> Response:
         """Создаёт задачу сбора данных и запускает её в фоне."""
-        payload = request.get_json(silent=True) or {}
+        payload = request.get_json(silent=True)
+
+        if security is not None:
+            # Публичный режим: проверяются типы, длины и значения всех
+            # параметров, неизвестные поля не принимаются.
+            fields = validate_job_payload(payload, security)
+        else:
+            payload = payload or {}
+            fields = {
+                'city': str(payload.get('city', '')).strip(),
+                'query': str(payload.get('query', '')).strip(),
+                'rubric': str(payload.get('rubric', '')).strip(),
+                'file_format': str(payload.get('file_format', 'json')).strip().lower(),
+                'max_records': int(payload.get('max_records', 50) or 50),
+                'only_with_website': bool(payload.get('only_with_website')),
+                'extra_fields': bool(payload.get('extra_fields')),
+                'transport': str(payload.get('transport', settings.transport)).strip().lower(),
+            }
 
         job = manager.create(
-            city=str(payload.get('city', '')).strip(),
-            query=str(payload.get('query', '')).strip(),
-            rubric=str(payload.get('rubric', '')).strip(),
-            file_format=str(payload.get('file_format', 'json')).strip().lower(),
-            max_records=int(payload.get('max_records', 50) or 50),
-            only_with_website=bool(payload.get('only_with_website')),
-            extra_fields=bool(payload.get('extra_fields')),
+            city=fields['city'],
+            query=fields['query'],
+            rubric=fields['rubric'],
+            file_format=fields['file_format'],
+            max_records=fields['max_records'],
+            only_with_website=fields['only_with_website'],
+            extra_fields=fields['extra_fields'],
         )
 
         # Транспорт выбирается на уровне задачи.
-        transport = str(payload.get('transport', settings.transport)).strip().lower()
+        transport = fields['transport']
         job_settings = Settings.from_env()
         job_settings.transport = transport
         job_settings.headless = settings.headless
@@ -542,6 +853,11 @@ def create_app(settings: Settings | None = None) -> Flask:
     @app.route('/api/jobs/<job_id>')
     def api_job_status(job_id: str) -> Response:
         """Возвращает состояние задачи."""
+        if security is not None and not is_valid_job_id(job_id):
+            # Формат идентификатора неверный — отвечаем так же, как на
+            # несуществующую задачу, чтобы нельзя было перебирать.
+            return jsonify({'error': 'Задача не найдена'}), 404
+
         job = manager.get(job_id)
         if not job:
             return jsonify({'error': 'Задача не найдена'}), 404
@@ -567,6 +883,9 @@ def create_app(settings: Settings | None = None) -> Flask:
     @app.route('/api/jobs/<job_id>/download')
     def api_job_download(job_id: str) -> Response:
         """Отдаёт готовый файл с результатами."""
+        if security is not None and not is_valid_job_id(job_id):
+            return jsonify({'error': 'Задача не найдена'}), 404
+
         job = manager.get(job_id)
         if not job:
             return jsonify({'error': 'Задача не найдена'}), 404
@@ -576,7 +895,9 @@ def create_app(settings: Settings | None = None) -> Flask:
         fmt = job.file_format if job.file_format in ('json', 'csv', 'xlsx') else 'json'
         output_dir = Path(settings.output_dir)
         output_dir.mkdir(parents=True, exist_ok=True)
-        target = output_dir / f'2gis_{job.city}_{job.id}.{fmt}'
+        # Имя файла собирается только из проверенных значений: путь к файлу
+        # не может быть задан извне.
+        target = output_dir / f'2gis_{_safe_component(job.city)}_{job.id}.{fmt}'
 
         export_records(job.records, target, fmt, extra_fields=job.extra_fields)
 
@@ -588,8 +909,17 @@ def create_app(settings: Settings | None = None) -> Flask:
 
     @app.route('/health')
     def health() -> Response:
-        """Проверка состояния приложения (для деплоя)."""
-        return jsonify({'status': 'ok', 'transport': settings.transport})
+        """Проверка состояния приложения (для деплоя и для туннеля)."""
+        payload: dict[str, Any] = {
+            'status': 'ok',
+            'transport': settings.transport,
+            'version': __version__,
+        }
+        if security is not None:
+            payload['mode'] = 'public'
+            payload['active_jobs'] = manager.active_count()
+            payload['max_active_jobs'] = security.max_active_jobs
+        return jsonify(payload)
 
     @app.errorhandler(500)
     def handle_error(error: Exception) -> Response:  # pragma: no cover
@@ -599,4 +929,4 @@ def create_app(settings: Settings | None = None) -> Flask:
     return app
 
 
-__all__ = ['Job', 'JobManager', 'create_app']
+__all__ = ['ActiveJobGate', 'Job', 'JobManager', 'create_app']

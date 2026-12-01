@@ -1,0 +1,28 @@
+# Зависимости локального Backend (папка backend/).
+#
+# Совпадают с корневым requirements.txt — это тот же самый проект,
+# запущенный в публичном режиме. Устанавливаются один раз:
+#
+#     python -m pip install -r backend/requirements.txt
+#
+# Python 3.12, Windows 11.
+
+# --- Базовый парсер Parser2GIS (работа с браузером через CDP) ---
+parser-2gis>=1.2.1
+
+# --- HTTP-транспорт ---
+requests>=2.31
+brotli>=1.1
+
+# --- Табличные форматы (CSV/XLSX) ---
+pandas>=2.0
+openpyxl>=3.1
+
+# --- Веб-интерфейс ---
+Flask>=3.0
+gunicorn>=21.2
+# WSGI-сервер для Windows (gunicorn на Windows не работает).
+waitress>=3.0
+
+# --- Конфигурация ---
+python-dotenv>=1.0

@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<title>Parser2GIS Contacts</title>
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<header>
+  <h1>Parser2GIS Contacts</h1>
+  <p>Сбор базы контактов предприятий из 2GIS &middot; поле <code>website</code>:
+     полная ссылка либо строго <code>-</code></p>
+</header>
+
+<main>
+  <!-- Подключение к локальному Backend. Адрес вводит владелец,
+       сотрудники получают его в мессенджере. -->
+  <div class="card" id="connection-card">
+    <h2>Подключение к Backend</h2>
+
+    <div class="conn">
+      <div class="field">
+        <label for="backend-url">Адрес Backend</label>
+        <input id="backend-url" type="url" spellcheck="false" autocomplete="off"
+               placeholder="https://xxxx-xxxx.trycloudflare.com">
+      </div>
+      <div class="actions">
+        <button type="button" class="secondary" id="check-connection">Проверить соединение</button>
+      </div>
+    </div>
+
+    <div class="conn-status">
+      <span class="dot" id="conn-dot"></span>
+      <span id="conn-text">Адрес Backend не задан</span>
+      <span class="badge" id="conn-badge">нет подключения</span>
+    </div>
+
+    <div class="message" id="conn-message"></div>
+
+    <p class="hint">
+      Адрес выдаёт владелец компьютера при запуске <code>START_PARSER.bat</code>.
+      Он сохраняется в этом браузере — вводить его заново не придётся.
+      Если владелец перезапустил Backend и адрес туннеля изменился,
+      вставьте новый адрес и нажмите «Проверить соединение».
+    </p>
+  </div>
+
+  <div class="notice" id="privacy-notice">
+    <strong>Общий доступ без пароля.</strong>
+    Интерфейс и Backend доступны всем, кто знает адрес туннеля.
+    Не загружайте сюда конфиденциальные данные: результаты задач
+    видны любому, у кого есть ссылка и идентификатор задачи.
+  </div>
+
+  <form id="form">
+    <div class="grid">
+      <div><label for="city">Город</label>
+        <input id="city" name="city" list="cities" value="Москва" required>
+        <datalist id="cities"></datalist></div>
+      <div><label for="query">Запрос</label>
+        <input id="query" name="query" value="кофейня" required></div>
+      <div><label for="rubric">Рубрика (необязательно)</label>
+        <input id="rubric" name="rubric" list="rubrics" placeholder="Кофейни">
+        <datalist id="rubrics"></datalist></div>
+      <div><label for="format">Формат</label>
+        <select id="format" name="format">
+          <option value="json">JSON</option>
+          <option value="csv">CSV</option>
+          <option value="xlsx">XLSX</option>
+        </select></div>
+      <div><label for="max_records">Записей максимум</label>
+        <input id="max_records" name="max_records" type="number" value="50" min="1" max="500"></div>
+      <div><label for="transport">Транспорт</label>
+        <select id="transport" name="transport">
+          <option value="browser">Браузер (Chrome)</option>
+          <option value="http">HTTP (быстро)</option>
+        </select></div>
+    </div>
+    <div class="row">
+      <div class="check"><input type="checkbox" id="only_with_website" name="only_with_website">
+        <label for="only_with_website">Только с найденным сайтом</label></div>
+      <div class="check"><input type="checkbox" id="extra_fields" name="extra_fields">
+        <label for="extra_fields">Дополнительные поля</label></div>
+      <button type="submit" id="start">Запустить сбор</button>
+    </div>
+  </form>
+
+  <div class="card" id="status-card" style="display:none">
+    <h2>Задача <span id="job-status" class="badge">pending</span></h2>
+    <pre id="job-logs"></pre>
+    <div id="downloads"></div>
+  </div>
+
+  <div class="card" id="result-card" style="display:none">
+    <h2>Результат</h2>
+    <div class="table-wrap"><table id="result-table"></table></div>
+  </div>
+</main>
+
+<script src="js/api.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,232 @@
+/* Parser2GIS Contacts — статический интерфейс для GitHub Pages.
+ *
+ * Оформление сохранено с исходного серверного шаблона: тёмная тема,
+ * те же цвета и расположение полей. Добавлен блок подключения к
+ * локальному Backend.
+ */
+
+:root {
+  --bg: #10131a;
+  --panel: #171b24;
+  --line: #262c39;
+  --text: #e6e9ef;
+  --muted: #99a3b5;
+  --accent: #5b8cff;
+  --ok: #3ecf8e;
+  --err: #ff6b6b;
+  --warn: #ffb454;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 15px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
+}
+
+header {
+  padding: 26px 32px;
+  border-bottom: 1px solid var(--line);
+}
+
+h1 { margin: 0 0 6px; font-size: 21px; letter-spacing: -0.2px; }
+
+header p { margin: 0; color: var(--muted); font-size: 13px; }
+
+main { max-width: 1080px; margin: 0 auto; padding: 28px 32px 60px; }
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 16px;
+}
+
+label {
+  display: block;
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: .6px;
+  color: var(--muted);
+  margin-bottom: 6px;
+}
+
+input, select, button, textarea {
+  width: 100%;
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 10px 12px;
+  font: inherit;
+}
+
+input:focus, select:focus { outline: none; border-color: var(--accent); }
+
+.check { display: flex; align-items: center; gap: 9px; margin-top: 26px; }
+.check input { width: auto; }
+.check label {
+  margin: 0;
+  text-transform: none;
+  letter-spacing: 0;
+  font-size: 14px;
+  color: var(--text);
+}
+
+button {
+  background: var(--accent);
+  border: none;
+  color: #fff;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 11px 18px;
+  margin-top: 26px;
+}
+
+button:hover { filter: brightness(1.1); }
+button:disabled { opacity: .55; cursor: not-allowed; }
+
+button.secondary {
+  background: transparent;
+  border: 1px solid var(--line);
+  color: var(--text);
+  font-weight: 500;
+  margin-top: 0;
+  padding: 9px 14px;
+}
+
+button.secondary:hover { border-color: var(--accent); filter: none; }
+
+.card {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 20px;
+  margin-top: 22px;
+}
+
+.card h2 { margin: 0 0 14px; font-size: 15px; }
+
+pre {
+  background: #0c0f15;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 14px;
+  max-height: 340px;
+  overflow: auto;
+  font-size: 12.5px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+}
+
+.badge {
+  display: inline-block;
+  padding: 2px 9px;
+  border-radius: 99px;
+  font-size: 11.5px;
+  border: 1px solid var(--line);
+  color: var(--muted);
+  margin-left: 8px;
+  vertical-align: middle;
+}
+
+.badge.done { color: var(--ok); border-color: #1d5c42; }
+.badge.running { color: var(--accent); border-color: #2b3f6b; }
+.badge.error { color: var(--err); border-color: #6b2727; }
+.badge.empty { color: var(--warn); border-color: #6b5327; }
+.badge.ok { color: var(--ok); border-color: #1d5c42; }
+.badge.off { color: var(--err); border-color: #6b2727; }
+
+.table-wrap { overflow: auto; }
+
+table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+
+th, td {
+  text-align: left;
+  padding: 9px 11px;
+  border-bottom: 1px solid var(--line);
+  vertical-align: top;
+}
+
+th {
+  color: var(--muted);
+  font-weight: 600;
+  font-size: 11.5px;
+  text-transform: uppercase;
+  letter-spacing: .5px;
+}
+
+td a { color: var(--accent); }
+
+.hint { color: var(--muted); font-size: 12.5px; margin-top: 6px; }
+
+.row { display: flex; gap: 14px; flex-wrap: wrap; align-items: center; }
+
+/* --- Блок подключения к Backend --- */
+
+.conn { display: flex; gap: 12px; align-items: flex-end; flex-wrap: wrap; }
+.conn .field { flex: 1 1 380px; min-width: 260px; }
+.conn .actions { display: flex; gap: 10px; align-items: center; }
+
+.conn-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--muted);
+  margin-top: 14px;
+  flex-wrap: wrap;
+}
+
+.dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--muted);
+  flex: 0 0 auto;
+}
+
+.dot.ok { background: var(--ok); }
+.dot.err { background: var(--err); }
+.dot.wait { background: var(--warn); }
+
+.message {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  font-size: 13px;
+  border: 1px solid var(--line);
+  background: #0c0f15;
+  color: var(--muted);
+  display: none;
+  word-break: break-word;
+}
+
+.message.show { display: block; }
+.message.err { border-color: #6b2727; color: #ffb3b3; }
+.message.ok { border-color: #1d5c42; color: #9fe8c6; }
+
+.notice {
+  border-left: 3px solid var(--warn);
+  background: rgba(255, 180, 84, .07);
+  color: #e8d5b5;
+  padding: 10px 14px;
+  border-radius: 0 8px 8px 0;
+  font-size: 13px;
+  margin-bottom: 18px;
+}
+
+.notice strong { color: var(--warn); }
+
+.disclaimer {
+  margin-top: 16px;
+  font-size: 12.5px;
+  color: var(--muted);
+  line-height: 1.5;
+}
+
+@media (max-width: 640px) {
+  header { padding: 20px 18px; }
+  main { padding: 20px 18px 48px; }
+}
