@@ -17,6 +17,7 @@
 param(
     [switch]$KeepTunnel,
     [switch]$SkipDepsCheck,
+    [switch]$Watch,
     [int]$HealthTimeout = 90,
     [int]$TunnelTimeout = 120
 )
@@ -133,35 +134,13 @@ if ($existingTunnel) {
     $tunnelUrl = (Get-Content $urlFile -Raw).Trim()
     Write-Ok "Туннель уже запущен: $tunnelUrl"
 } else {
-    $tunnelUrl = $null
-    $tunnelProvider = ''
-    $providers = Get-TunnelProviders
-    $attemptsPerProvider = 2
-
-    for ($attempt = 1; $attempt -le $attemptsPerProvider -and -not $tunnelUrl; $attempt++) {
-        foreach ($provider in $providers) {
-            if ($provider.Kind -eq 'cloudflare') {
-                Write-Info "Пробуем Cloudflare Quick Tunnel (попытка $attempt)…"
-                $tunnelUrl = Start-CloudflareTunnel -CloudflaredPath $cloudflared -TimeoutSeconds 45
-            } else {
-                Write-Info "Пробуем SSH-туннель «$($provider.Name)» (попытка $attempt)…"
-                $tunnelUrl = Start-SshTunnel -Provider $provider -TimeoutSeconds 75
-            }
-
-            if ($tunnelUrl) {
-                $tunnelProvider = $provider.Name
-                Write-Ok "Туннель ($tunnelProvider): $tunnelUrl"
-                break
-            }
-
-            Write-Warn "Провайдер «$($provider.Name)» не дал рабочий туннель."
-            Stop-ProcessByName 'tunnel' | Out-Null
-        }
-    }
-
-    if (-not $tunnelUrl) {
+    $result = Start-TunnelWithFallback -CloudflaredPath $cloudflared
+    if (-not $result) {
         throw 'Не удалось поднять публичный туннель ни одним из провайдеров.'
     }
+    $tunnelUrl = $result.Url
+    $tunnelProvider = $result.Provider
+    Write-Ok "Туннель ($tunnelProvider): $tunnelUrl"
 }
 
 Set-Content -Path (Get-TunnelUrlFile) -Value $tunnelUrl -Encoding ascii
@@ -204,5 +183,11 @@ Write-Host '  Адрес туннеля меняется при каждом п�
 Write-Host "  Текущий адрес сохранён: $(Get-TunnelUrlFile)" -ForegroundColor Yellow
 Write-Host "  Остановить: scripts\STOP_PARSER.bat    Проверить: scripts\CHECK_PARSER.bat" -ForegroundColor Yellow
 Write-Host ''
+
+if ($Watch) {
+    # Сторож: бесплатные туннели обрываются сами — поднимаем их заново.
+    Write-Info 'Включён режим слежения за туннелем (Ctrl+C — остановить).'
+    Start-TunnelWatchdog -CloudflaredPath $cloudflared
+}
 
 exit 0

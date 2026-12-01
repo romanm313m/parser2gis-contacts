@@ -453,3 +453,72 @@ function Start-SshTunnel {
     return $null
 }
 
+# Поднимает туннель, перебирая провайдеров, пока не получит рабочий адрес.
+function Start-TunnelWithFallback {
+    param([string]$CloudflaredPath, [int]$AttemptsPerProvider = 2)
+
+    $providers = Get-TunnelProviders
+
+    for ($attempt = 1; $attempt -le $AttemptsPerProvider; $attempt++) {
+        foreach ($provider in $providers) {
+            if ($provider.Kind -eq 'cloudflare') {
+                Write-Info "Пробуем Cloudflare Quick Tunnel (попытка $attempt)…"
+                $url = Start-CloudflareTunnel -CloudflaredPath $CloudflaredPath -TimeoutSeconds 45
+            } else {
+                Write-Info "Пробуем SSH-туннель «$($provider.Name)» (попытка $attempt)…"
+                $url = Start-SshTunnel -Provider $provider -TimeoutSeconds 75
+            }
+
+            if ($url) {
+                return @{ Url = $url; Provider = $provider.Name }
+            }
+
+            Write-Warn "Провайдер «$($provider.Name)» не дал рабочий туннель."
+            Stop-ProcessByName 'tunnel' | Out-Null
+        }
+    }
+
+    return $null
+}
+
+# Следит за туннелем и поднимает его заново, если он отвалился.
+#
+# Бесплатные туннели обрываются сами («Port forwarding expired»,
+# «Connection closed by remote host»), поэтому после перезапуска
+# компьютера или сети туннель должен подняться без участия человека.
+# Новый адрес пишется в runtime\backend-url.txt и в журнал.
+function Start-TunnelWatchdog {
+    param([string]$CloudflaredPath, [int]$IntervalSeconds = 60)
+
+    Write-Step 'Сторож туннеля запущен'
+
+    while ($true) {
+        $proc = Get-LiveProcess 'tunnel'
+        $url = ''
+        $urlFile = Get-TunnelUrlFile
+        if (Test-Path $urlFile) { $url = (Get-Content $urlFile -Raw).Trim() }
+
+        $healthy = $false
+        if ($proc -and $url) {
+            $healthy = Test-HealthUrl -Url $url
+        }
+
+        if (-not $healthy) {
+            $reason = if (-not $proc) { 'процесс туннеля не запущен' } else { 'туннель не отвечает' }
+            Write-Warn "Туннель недоступен ($reason) — поднимаем заново."
+            Stop-ProcessByName 'tunnel' | Out-Null
+
+            $result = Start-TunnelWithFallback -CloudflaredPath $CloudflaredPath
+            if ($result) {
+                Set-Content -Path $urlFile -Value $result.Url -Encoding ascii
+                Write-Ok "Новый туннель ($($result.Provider)): $($result.Url)"
+            } else {
+                Write-Err 'Не удалось поднять туннель. Следующая попытка через ' +
+                          "$IntervalSeconds с."
+            }
+        }
+
+        Start-Sleep -Seconds $IntervalSeconds
+    }
+}
+

@@ -123,12 +123,15 @@ Quick Tunnel. После перезапуска Backend отправьте со�
 2. **SSH-туннель через localhost.run** — запасной вариант. Использует
    OpenSSH, встроенный в Windows 11, регистрация не нужна, адрес
    выглядит как `https://xxxx.app.lhr.life`.
+3. **SSH-туннель через serveo** — второй запасной вариант, адрес
+   `https://xxxx.xxxx.xxxx.serveousercontent.com`.
 
 Задать предпочтительного провайдера можно в `.env`:
 
 ```
 TUNNEL_PROVIDER=cloudflare     # только Cloudflare
 TUNNEL_PROVIDER=localhost-run  # только запасной
+TUNNEL_PROVIDER=serveo         # только serveo
 # или не задавать — перебор обоих (по умолчанию)
 ```
 
@@ -136,10 +139,31 @@ TUNNEL_PROVIDER=localhost-run  # только запасной
 > сетей соединение с ребром Cloudflare обрывается
 > (`Register tunnel error ... context deadline exceeded`,
 > `connection with edge closed`), а напечатанный адрес
-> `*.trycloudflare.com` не разрешается в DNS. Поэтому запасной
-> SSH-туннель обязателен, а рабочий вариант всегда проверяется
+> `*.trycloudflare.com` не разрешается в DNS. Поэтому запасные
+> SSH-туннели обязательны, а рабочий вариант всегда проверяется
 > скриптом: адрес считается рабочим только после того, как он
 > разрешился в DNS и `/health` ответил через него.
+
+### Сторож туннеля
+
+Бесплатные туннели обрываются сами — это видел собственными глазами:
+`Port forwarding for … expired`, `Connection to serveo.net closed by
+remote host`. Чтобы туннель не приходилось поднимать вручную, есть
+режим слежения:
+
+```bat
+scripts\START_PARSER.bat -Watch
+```
+
+Каждые 60 секунд проверяется процесс туннеля и ответ `/health` через
+публичный адрес. Если туннель отвалился, он поднимается заново, а
+новый адрес пишется в `runtime/backend-url.txt` и в журнал запуска.
+
+**Адрес при этом меняется** — после смены адреса сотрудникам нужно
+отправить новый. Текущий адрес всегда видно в `CHECK_PARSER.bat`.
+
+Автозапуск после входа в Windows (`scripts\install_autostart.ps1`)
+включает режим `-Watch`, поэтому система восстанавливается сама.
 
 ---
 
