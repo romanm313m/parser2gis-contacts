@@ -101,6 +101,17 @@ class Job:
         self.logs.append(message)
 
 
+#: Один Chrome за раз.
+#:
+#: В контейнере с 512 МБ–1 ГБ памяти два браузера одновременно не
+#: помещаются: второй Chrome не успевает поднять DevTools, и задача падает
+#: с ``TimeoutError: ChromeRemote._connect_interface``. Поэтому задачи с
+#: транспортом ``browser`` выстраиваются в очередь: заведённая задача ждёт
+#: свободного браузера, а не падает. Задачи с транспортом ``http`` слот не
+#: занимают.
+_BROWSER_SLOT = threading.BoundedSemaphore(1)
+
+
 class JobManager:
     """Простое хранилище задач в памяти процесса."""
 
@@ -138,9 +149,6 @@ class JobManager:
 
 def _run_job(job: Job, settings: Settings) -> None:
     """Выполняет задачу в отдельном потоке."""
-    job.status = 'running'
-    job.append_log('Задача запущена: %s / %s / %s' % (job.city, job.query, job.rubric or '—'))
-
     city = find_city(job.city)
     if not city:
         job.status = 'error'
@@ -154,7 +162,17 @@ def _run_job(job: Job, settings: Settings) -> None:
         setattr(job_settings, field_name, getattr(settings, field_name))
     job_settings.max_records = job.max_records
 
+    # Браузерные задачи выполняются по очереди: в контейнере одновременно
+    # живёт только один Chrome (см. _BROWSER_SLOT).
+    needs_browser = job_settings.transport == 'browser'
+    if needs_browser:
+        job.append_log('В очереди: ждём свободный браузер…')
+        _BROWSER_SLOT.acquire()
+
     try:
+        job.status = 'running'
+        job.append_log('Задача запущена: %s / %s / %s' % (job.city, job.query, job.rubric or '—'))
+
         with Scraper(job_settings) as scraper:
             for record in scraper.collect(city=city, query=job.query,
                                           rubric=job.rubric or None,
@@ -184,6 +202,8 @@ def _run_job(job: Job, settings: Settings) -> None:
         job.append_log('ОШИБКА: %s' % exc)
         logger.exception('Ошибка выполнения задачи %s', job.id)
     finally:
+        if needs_browser:
+            _BROWSER_SLOT.release()
         job.finished_at = datetime.now().isoformat(timespec='seconds')
 
 
