@@ -363,3 +363,50 @@ def test_frontend_index_has_connection_block():
     assert 'id="backend-url"' in html
     assert 'id="check-connection"' in html
     assert 'id="conn-status"' in html or 'id="conn-text"' in html
+
+
+# --- Общая очередь задач ------------------------------------------------
+
+def test_active_job_gate_allows_one_at_a_time():
+    """Слот активной задачи пропускает только одну задачу."""
+    import threading
+    import time
+
+    from parser2gis_contacts.web import ActiveJobGate
+
+    gate = ActiveJobGate(limit=1)
+    gate.acquire()
+
+    order = []
+
+    def worker(index):
+        gate.acquire()
+        try:
+            order.append(('start', index))
+            time.sleep(0.2)
+            order.append(('end', index))
+        finally:
+            gate.release()
+
+    thread = threading.Thread(target=worker, args=(1,))
+    thread.start()
+    time.sleep(0.05)
+
+    # Второй поток обязан ждать освобождения слота.
+    assert order == []
+
+    gate.release()
+    thread.join(timeout=5)
+    assert order == [('start', 1), ('end', 1)]
+
+
+def test_active_job_gate_limit_can_change():
+    """Лимит активных задач можно менять на лету."""
+    from parser2gis_contacts.web import ActiveJobGate
+
+    gate = ActiveJobGate(limit=2)
+    gate.acquire()
+    gate.acquire()  # лимит 2 — оба захвата проходят без блокировки
+    gate.set_limit(1)
+    gate.release()
+    gate.release()
