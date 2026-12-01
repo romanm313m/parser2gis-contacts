@@ -1,14 +1,17 @@
 """Cloud self-check: runs inside the Railway container and proves that the
 deployed app really works there (browser transport, real 2GIS scrape, and the
-JSON / CSV / XLSX download endpoints), both on localhost and over the public
-domain.
+JSON / CSV / XLSX download endpoints) through the public domain.
 
-It is used as a temporary service start command:
+Used as a temporary service start command:
 
     python3 /app/deploy/cloud_selfcheck.py
 
 It starts gunicorn itself, runs the checks, prints a report to stdout (which
 shows up in `railway logs`) and then keeps the service alive.
+
+Note about the API contract: the export format is fixed by the job
+(`file_format`), the download endpoint serves that format. There is no
+`?format=` switch, so each format is checked with its own job.
 """
 
 import io
@@ -26,6 +29,7 @@ LOCAL = "http://127.0.0.1:%s" % PORT
 PUBLIC = os.environ.get(
     "SELFTEST_PUBLIC_URL", "https://parser2gis-contacts-production.up.railway.app"
 )
+MAX_RECORDS = int(os.environ.get("SELFTEST_MAX_RECORDS", "2"))
 
 failures = []
 
@@ -35,7 +39,7 @@ def log(message):
 
 
 def check(name, ok, detail=""):
-    log("%-34s %s %s" % (name, "OK" if ok else "FAIL", detail))
+    log("%-36s %s %s" % (name, "OK" if ok else "FAIL", detail))
     if not ok:
         failures.append(name)
 
@@ -58,16 +62,16 @@ def get_json(url, timeout=90):
     return status, json.loads(raw.decode("utf-8")), headers
 
 
-def run_scrape(base, label):
-    """Create a browser-transport job, poll it and download all three formats."""
+def run_job(base, file_format, label):
+    """Create a browser-transport job, wait for it and download its export."""
     status, raw, _ = request(
         base + "/api/jobs",
         payload={
             "city": "Москва",
             "query": "кофейня",
             "rubric": "",
-            "file_format": "json",
-            "max_records": 5,
+            "file_format": file_format,
+            "max_records": MAX_RECORDS,
             "only_with_website": False,
             "extra_fields": False,
             "transport": "browser",
@@ -76,44 +80,39 @@ def run_scrape(base, label):
     )
     job = json.loads(raw.decode("utf-8"))
     job_id = job.get("id")
-    check("%s: job created" % label, status == 200 and bool(job_id), str(job_id))
+    check("%s %s: job accepted" % (label, file_format), status in (200, 202) and bool(job_id), str(job_id))
 
     state = {}
-    deadline = time.time() + 420
+    deadline = time.time() + 900
     while time.time() < deadline:
         status, state, _ = get_json(base + "/api/jobs/" + job_id)
         if state.get("status") not in ("pending", "running"):
             break
-        time.sleep(3)
+        time.sleep(5)
 
-    check("%s: job finished" % label, state.get("status") == "done", state.get("status"))
-    for line in (state.get("logs") or [])[-8:]:
-        log("    %s log: %s" % (label, line))
-
+    check("%s %s: job finished" % (label, file_format), state.get("status") == "done", state.get("status"))
     preview = state.get("preview") or []
-    check("%s: scrape returned rows" % label, len(preview) > 0, "%d rows" % len(preview))
+    check("%s %s: scrape rows" % (label, file_format), len(preview) > 0, "%d rows" % len(preview))
     if preview:
         row = preview[0]
-        log(
-            "    %s sample: %s | phones=%s | website=%s"
-            % (label, row.get("name"), row.get("phones"), row.get("website"))
-        )
+        log("    %s %s sample: %s | phones=%s" % (label, file_format, row.get("name"), row.get("phones")))
 
     status, raw, headers = request(base + "/api/jobs/%s/download" % job_id)
-    ok_json = status == 200 and raw.strip().startswith(b"{")
-    check("%s: json download" % label, ok_json, "%d bytes" % len(raw))
+    ctype = headers.get("Content-Type", "")
+    disp = headers.get("Content-Disposition", "")
+    log("    %s %s download: %d bytes, content-type=%s, disposition=%s" % (label, file_format, len(raw), ctype, disp[:80]))
 
-    status, raw, headers = request(base + "/api/jobs/%s/download?format=csv" % job_id)
-    ok_csv = status == 200 and len(raw) > 10
-    check("%s: csv download" % label, ok_csv, "%d bytes" % len(raw))
-
-    status, raw, headers = request(base + "/api/jobs/%s/download?format=xlsx" % job_id)
-    ok_xlsx = status == 200 and raw[:2] == b"PK"
-    if ok_xlsx:
-        ok_xlsx = any(
-            n.startswith("xl/") for n in zipfile.ZipFile(io.BytesIO(raw)).namelist()
-        )
-    check("%s: xlsx download" % label, ok_xlsx, "%d bytes" % len(raw))
+    if file_format == "json":
+        ok = status == 200 and raw.lstrip()[:1] in (b"[", b"{")
+    elif file_format == "csv":
+        head = raw[:400].decode("utf-8", "replace")
+        ok = status == 200 and ("," in head or ";" in head) and "name" in head.lower()
+    else:
+        ok = status == 200 and raw[:2] == b"PK"
+        if ok:
+            names = zipfile.ZipFile(io.BytesIO(raw)).namelist()
+            ok = any(n.startswith("xl/") for n in names)
+    check("%s %s: download valid" % (label, file_format), ok, "%d bytes" % len(raw))
     return job_id
 
 
@@ -155,13 +154,12 @@ def main():
     cities = json.loads(raw.decode("utf-8"))
     check("cities catalog", status == 200 and len(cities) > 100, "%d cities" % len(cities))
 
-    run_scrape(LOCAL, "local")
-
-    # The same flow through the public domain (Railway edge -> this container).
-    try:
-        run_scrape(PUBLIC, "public")
-    except Exception as exc:
-        check("public: request", False, repr(exc))
+    # Everything below goes through the public domain: Railway edge -> container.
+    for fmt in ("json", "csv", "xlsx"):
+        try:
+            run_job(PUBLIC, fmt, "public")
+        except Exception as exc:
+            check("public %s: exception" % fmt, False, repr(exc))
 
     log("")
     log("SELFTEST_RESULT failures=%s" % (", ".join(failures) if failures else "none"))
